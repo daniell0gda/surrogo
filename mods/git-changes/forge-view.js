@@ -59,6 +59,8 @@ export class ForgeView {
     this.error = null;
     this.loading = false;
     this.posting = false;
+    this.acting = null;         // "approve" or "merge" while the CLI runs
+    this.confirmMerge = false;  // the squash merge waits for a second click
     this.commentBox = TextareaState.new({ placeholder: "Write a comment…", rows: 3 });
     this.commentBox.on("submit", (e, cx) => { if (e.secondary) this.submitComment(cx); });
     this.agents = null;          // AI CLIs that can start on an issue, loaded when an issue opens
@@ -91,6 +93,7 @@ export class ForgeView {
     this.item = e.item;
     this.source = e.source;
     this.subtab = "overview";
+    this.confirmMerge = false;
     this.detail = null;
     this.error = null;
     this.reload(cx);
@@ -266,6 +269,57 @@ export class ForgeView {
     });
   }
 
+  // Approve and squash merge are offered on open PRs/MRs only: a draft shows as "draft" and cannot merge.
+  canAct(d) {
+    return d?.kind === "review" && ["open", "opened"].includes(d.state) && Boolean(this.source?.forge);
+  }
+
+  actionBar(d, t) {
+    const busy = this.acting;
+    const button = (id, text, { primary = false, onClick }) => h_flex().id(`${this.uid}-${id}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
+      .text_size(11.5).font_semibold().border_1().border_color(primary ? t.accent : t.border)
+      .bg(primary ? t.accent : t.raised).text_color(primary ? t.background : t.foreground)
+      .hover((s) => s.opacity(0.9)).on_click((_e, cx) => { if (!this.acting) onClick(cx); })
+      .child(text);
+    return h_flex().id(`${this.uid}-actions`).gap(8).items_center()
+      .child(button("approve", busy === "approve" ? "Approving…" : "Approve", { onClick: (cx) => this.approve(cx) }))
+      .when(!this.confirmMerge, (e) => e.child(button("merge", "Squash & merge…", {
+        primary: true, onClick: (cx) => { this.confirmMerge = true; cx.notify(); },
+      })))
+      .when(this.confirmMerge, (e) => e
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(`Squash into ${d.base || "the target branch"}?`))
+        .child(button("merge-confirm", busy === "merge" ? "Merging…" : "Confirm squash merge", {
+          primary: true, onClick: (cx) => this.squashMerge(cx),
+        }))
+        .child(button("merge-cancel", "Cancel", { onClick: (cx) => { this.confirmMerge = false; cx.notify(); } })));
+  }
+
+  // Runs one forge action, then reloads the detail and reports the CLI's own result or error.
+  runAction(cx, action, label, run) {
+    if (this.acting || !this.item || !this.source?.forge) return;
+    const { root, on, forge } = this.source, item = this.item;
+    const ref = forge.kind === "gitlab" ? "!" : "#";
+    // The head shown on screen; the forge refuses the action if the branch has moved since.
+    const headSha = this.detail?.headSha ?? "";
+    this.acting = action;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await run(exec, forge, item.number, { cwd: root, on }, headSha);
+        notify({ title: label, body: `${forge.singular} ${ref}${item.number}`, level: "success" });
+        this.reload(cx);
+      } catch (e) {
+        notify({ title: `${label} failed`, body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.acting = null; this.confirmMerge = false; cx.notify();
+      }
+    });
+  }
+
+  approve(cx) { this.runAction(cx, "approve", "Approved", F.approveReview); }
+
+  squashMerge(cx) { this.runAction(cx, "merge", "Squash merged", F.squashMergeReview); }
+
   submitComment(cx) {
     const body = this.commentBox.value().trim();
     if (!body || this.posting || !this.item || !this.source?.forge) return;
@@ -305,6 +359,7 @@ export class ForgeView {
     ].filter(Boolean);
     return v_flex().p(14).gap(12)
       .when(metas.length > 0, (e) => e.child(v_flex().gap(6).children(metas)))
+      .when(this.canAct(d), (e) => e.child(this.actionBar(d, t)))
       .child(v_flex().p(12).rounded(8).border_1().border_color(t.border).bg(t.raised)
         .child(TextView.markdown(`${this.uid}-body`, d.body?.trim() || "_No description provided._").selectable().w_full()))
       .when(this.canStartAgent(d), (e) => e.child(this.agentSection(t)))

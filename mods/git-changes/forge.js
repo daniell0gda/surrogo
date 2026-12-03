@@ -218,6 +218,7 @@ export function parseGitHubReviewDetail(prJson, inlineJson = "[]") {
     reviewers: [...reviewMap.entries()].map(([login, state]) => ({ login, state })),
     labels: (pr.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean),
     head: pr.headRefName || "",
+    headSha: pr.headRefOid || "",
     base: pr.baseRefName || "",
     updatedAt: pr.updatedAt || "",
     checks: parseGitHubChecks(pr.statusCheckRollup),
@@ -258,12 +259,33 @@ export function parseGitLabReviewDetail(mrJson, notesJson = "[]") {
     reviewers: (mr.reviewers ?? []).map((r) => ({ login: loginOf(r), state: "requested" })).filter((r) => r.login),
     labels: (mr.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean),
     head: mr.source_branch || "",
+    headSha: mr.sha || "",
     base: mr.target_branch || "",
     updatedAt: mr.updated_at || "",
     checks,
     comments,
-    files: (mr.changes ?? []).map((f) => ({ path: f.new_path || f.old_path, additions: 0, deletions: 0 })),
+    files: (mr.changes ?? []).map((f) => ({ path: f.new_path || f.old_path, additions: 0, deletions: 0, patch: f.diff || "" })),
   };
+}
+
+/** Splits a unified `git diff` / `gh pr diff` output into a `{ [path]: patch }` map. */
+export function parseUnifiedDiff(raw) {
+  const map = {};
+  const text = String(raw ?? "");
+  if (!text.trim()) return map;
+  const parts = text.split(/^diff --git /m).slice(1);
+  for (const part of parts) {
+    const lines = part.split("\n");
+    const head = lines[0] || "";
+    const plus = lines.find((l) => l.startsWith("+++ b/"));
+    const minus = lines.find((l) => l.startsWith("--- a/"));
+    const m = head.match(/^a\/(.+?) b\/(.+)$/);
+    const path = plus ? plus.slice(6) : minus ? minus.slice(6) : m ? m[2] : "";
+    if (!path) continue;
+    const hunkIdx = lines.findIndex((l) => l.startsWith("@@") || l.startsWith("Binary files "));
+    map[path] = (hunkIdx >= 0 ? lines.slice(hunkIdx) : lines.slice(1)).join("\n").trimEnd();
+  }
+  return map;
 }
 
 export function parseGitHubIssues(json) {
@@ -338,13 +360,17 @@ export function parseGitLabIssueDetail(json, notesJson = "[]") {
 // --- CLI command builders ----------------------------------------------------
 
 const GH_PR_LIST_FIELDS = "number,title,state,isDraft,author,assignees,reviewRequests,reviewDecision,headRefName,baseRefName,updatedAt,url,statusCheckRollup,comments,labels";
-const GH_PR_VIEW_FIELDS = `${GH_PR_LIST_FIELDS},body,reviews,files`;
+const GH_PR_VIEW_FIELDS = `${GH_PR_LIST_FIELDS},body,reviews,files,headRefOid`;
 const GH_ISSUE_FIELDS = "number,title,state,author,assignees,labels,updatedAt,url,comments";
 const GH_RUN_FIELDS = "databaseId,displayTitle,name,status,conclusion,url,workflowName,updatedAt";
 
-export const reviewListArgs = (forge, state = "open") => (forge.kind === "github"
-  ? ["pr", "list", "--state", state, "--limit", "30", "--json", GH_PR_LIST_FIELDS]
-  : ["mr", "list", ...(state === "closed" ? ["--closed"] : []), "--output", "json"]);
+// `reviewer` narrows the list to the PRs/MRs where the signed-in user is a reviewer.
+// The filter runs on the server (glab --reviewer=@me, gh review-requested:@me), so it is
+// not cut by the fetched page; the page size is raised to 100 for it.
+export const reviewListArgs = (forge, state = "open", { reviewer = false } = {}) => (forge.kind === "github"
+  ? ["pr", "list", "--state", state, "--limit", reviewer ? "100" : "30",
+    ...(reviewer ? ["--search", "review-requested:@me"] : []), "--json", GH_PR_LIST_FIELDS]
+  : ["mr", "list", ...(state === "closed" ? ["--closed"] : []), ...(reviewer ? ["--reviewer=@me", "--per-page", "100"] : []), "--output", "json"]);
 
 export const issueListArgs = (forge, state = "open") => (forge.kind === "github"
   ? ["issue", "list", "--state", state, "--limit", "30", "--json", GH_ISSUE_FIELDS]
@@ -410,8 +436,8 @@ export async function loadJobLog(execFn, forge, job, opts) {
   return lines.length > 200 ? `… (${lines.length - 200} earlier lines omitted)\n${lines.slice(-200).join("\n")}` : clean;
 }
 
-export async function listReviews(execFn, forge, state, opts) {
-  const out = await runCli(execFn, forge, reviewListArgs(forge, state), opts);
+export async function listReviews(execFn, forge, state, opts, filter = {}) {
+  const out = await runCli(execFn, forge, reviewListArgs(forge, state, filter), opts);
   return forge.kind === "github" ? parseGitHubReviews(out) : parseGitLabReviews(out);
 }
 
@@ -435,6 +461,15 @@ export async function loadReviewDetail(execFn, forge, number, opts) {
   return parseGitLabReviewDetail(mrOut, notesOut);
 }
 
+/** Fetches the unified diff for a PR/MR and returns `{ [path]: patch }`. */
+export async function loadReviewDiff(execFn, forge, number, opts) {
+  const args = forge.kind === "github"
+    ? ["pr", "diff", String(number)]
+    : ["mr", "diff", String(number)];
+  const out = await runCli(execFn, forge, args, opts);
+  return parseUnifiedDiff(out);
+}
+
 export async function loadIssueDetail(execFn, forge, number, opts) {
   if (forge.kind === "github") {
     const out = await runCli(execFn, forge, ["issue", "view", String(number), "--json", `${GH_ISSUE_FIELDS},body`], opts);
@@ -455,4 +490,36 @@ export async function postComment(execFn, forge, item, body, opts) {
     ? (item.kind === "review" ? ["pr", "comment", n, "--body", text] : ["issue", "comment", n, "--body", text])
     : (item.kind === "review" ? ["mr", "note", n, "--message", text] : ["issue", "note", n, "--message", text]);
   await runCli(execFn, forge, args, opts);
+}
+
+// The head commit the person was looking at when they clicked. Both actions pass it to the
+// CLI, so the forge refuses if the branch has moved since: unreviewed commits are never merged.
+const requireHead = (headSha) => {
+  const sha = String(headSha ?? "").trim();
+  if (!sha) throw new Error("The head commit is not known yet — reload the PR/MR, then try again");
+  return sha;
+};
+
+/**
+ * Approves a PR/MR as the signed-in user. GitLab binds the approval to `headSha` (`glab mr approve --sha`).
+ * `gh pr review` has no commit check, so on GitHub the approval applies to the PR's current head.
+ */
+export async function approveReview(execFn, forge, number, opts, headSha) {
+  const n = String(number);
+  await runCli(execFn, forge, forge.kind === "github"
+    ? ["pr", "review", n, "--approve"]
+    : ["mr", "approve", n, "--sha", requireHead(headSha)], opts);
+}
+
+/**
+ * Squash-merges a PR/MR into its target branch, only while its head is still `headSha`
+ * (`gh pr merge --match-head-commit`, `glab mr merge --sha`). Both CLIs get non-interactive
+ * flags, so the 20 s exec timeout never waits on a prompt. Branch deletion is left to the
+ * forge's own settings.
+ */
+export async function squashMergeReview(execFn, forge, number, opts, headSha) {
+  const n = String(number), sha = requireHead(headSha);
+  await runCli(execFn, forge, forge.kind === "github"
+    ? ["pr", "merge", n, "--squash", "--match-head-commit", sha]
+    : ["mr", "merge", n, "--squash", "--sha", sha, "--yes"], opts);
 }

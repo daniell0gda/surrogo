@@ -104,7 +104,7 @@ export class Panel {
     this.model = null; this.press = null; this.signature = null;
     this.entries = []; this.stashes = []; this.remotes = []; this.last = null;
     this.forge = null; this.showForge = localStorage.getItem("forgeTabs") !== "0";
-    this.forgeState = "open"; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
+    this.forgeState = "open"; this.forgeReviewer = false; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
     this.ci = null; this.ciKey = null; this.ciAt = 0; this.ciLoading = false;
     this.history = new History(); this.panelWidth = 400;
     this.branch = null;
@@ -156,7 +156,7 @@ export class Panel {
   reset() {
     this.menuActions = {}; this.armed = null;
     this.root = null; this.branch = null; this.entries = []; this.stashes = []; this.last = null; this.history.clear();
-    this.forge = null; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
+    this.forge = null; this.forgeReviewer = false; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
     this.ci = null; this.ciKey = null; this.ciAt = 0; this.ciLoading = false;
     this.limited = false; this.model = null; this.signature = null; this.press = null;
     this.repo = null; this.repoModel = null; this.compareBase = null; this.compareHead = null;
@@ -305,14 +305,15 @@ export class Panel {
   loadForgeList(cx, force = false) {
     const kind = this.tab === "issues" ? "issues" : "reviews";
     if (!this.forge || !this.root) return;
-    const cacheKey = `${this.root}:${kind}:${this.forgeState}`;
+    const cacheKey = this.forgeCacheKey(kind);
     if (!force && this.forgeCache[cacheKey]) { this.forgeError = null; return; }
     this.forgeLoading = true; this.forgeError = null;
     const { root, on, forge } = this, state = this.forgeState, context = this.context;
+    const reviewer = kind === "reviews" && this.forgeReviewer;
     cx.spawn(async (cx) => {
       try {
         const items = kind === "reviews"
-          ? await F.listReviews(exec, forge, state, { cwd: root, on })
+          ? await F.listReviews(exec, forge, state, { cwd: root, on }, { reviewer })
           : await F.listIssues(exec, forge, state, { cwd: root, on });
         if (this.context !== context) return;
         this.forgeCache[cacheKey] = items;
@@ -1105,9 +1106,14 @@ export class Panel {
         .child(tab("issues", "Issues")));
   }
 
+  // The reviewer filter applies to PR/MR lists only, so it gets its own cache entry.
+  forgeCacheKey(kind = this.tab === "issues" ? "issues" : "reviews") {
+    const scope = kind === "reviews" && this.forgeReviewer ? "reviewer" : "all";
+    return `${this.root}:${kind}:${this.forgeState}:${scope}`;
+  }
+
   forgeRawItems() {
-    const kind = this.tab === "issues" ? "issues" : "reviews";
-    return this.forgeCache[`${this.root}:${kind}:${this.forgeState}`] ?? [];
+    return this.forgeCache[this.forgeCacheKey()] ?? [];
   }
 
   forgeItems() {
@@ -1143,6 +1149,12 @@ export class Panel {
       .child(h_flex().p(2).gap(2).rounded(7).border_1().border_color(t.border)
         .child(segment("forge-open", "Open", "open"))
         .child(segment("forge-closed", "Closed", "closed")))
+      .when(this.tab !== "issues", (e) => e.child(div().id("forge-reviewer-filter").h(22).px(7).flex().items_center().rounded(5).border_1()
+        .border_color(this.forgeReviewer ? t.accent + "66" : t.border).bg(this.forgeReviewer ? t.accent + "1a" : t.background)
+        .cursor_pointer().text_size(11).text_color(this.forgeReviewer ? t.accent : t.muted).hover((s) => s.bg(t.hover))
+        .tooltip("Show only the PRs/MRs where you are a reviewer")
+        .on_click((_e, cx) => { this.forgeReviewer = !this.forgeReviewer; this.loadForgeList(cx); cx.notify(); })
+        .child("Reviewing me")))
       .child(h_flex().id("forge-label-filter").h(22).px(7).gap(4).items_center().rounded(5).border_1()
         .border_color(this.forgeLabel ? t.accent + "66" : t.border).bg(this.forgeLabel ? t.accent + "1a" : t.background)
         .cursor_pointer().text_size(11).text_color(this.forgeLabel ? t.accent : t.muted).hover((s) => s.bg(t.hover))
@@ -1158,7 +1170,7 @@ export class Panel {
     if (this.forgeError) return div().flex_1().p(12).text_size(12).text_color(t.ansi1).child(this.forgeError);
     const items = this.forgeItems();
     if (this.forgeLoading && !items.length) return div().flex_1().p(12).text_size(12).text_color(t.dim).child(`Loading ${this.tab === "issues" ? "issues" : this.forge?.label ?? "PRs"}…`);
-    if (!items.length) return div().flex_1().p(12).text_size(12).text_color(t.dim).child(`No ${this.forgeState} ${this.tab === "issues" ? "issues" : this.forge?.label ?? "PRs"}.`);
+    if (!items.length) return div().flex_1().p(12).text_size(12).text_color(t.dim).child(`No ${this.forgeState} ${this.tab === "issues" ? "issues" : this.forge?.label ?? "PRs"}${this.forgeReviewer && this.tab !== "issues" ? " where you are a reviewer" : ""}.`);
     const prefix = this.tab === "reviews" && this.forge?.singular === "MR" ? "!" : "#";
     const ciDot = (state) => (state === "pass" ? { text: "✓", color: t.ansi2 } : state === "fail" ? { text: "✗", color: t.ansi1 } : state === "running" ? { text: "●", color: t.ansi3 ?? t.accent } : null);
     return v_flex().id(`gc-forge-list-${this.tab}`).flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(4)

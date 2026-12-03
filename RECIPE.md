@@ -328,7 +328,10 @@ hint in 11px `dim`. Danger items are `ansi1`.
     `hc run` with `claude --resume <copy>`. Every 1.5 s the tab checks the
     terminals (`terminals()`); when a waiting thread's terminal isn't
     `working` or `blocked`, it reads the end of the copy's file and takes the
-    last assistant text after the first prompt sent since the question.
+    last assistant text after the first prompt sent since the question. With
+    no answer there and no terminal in `terminals()`, `hc get --json` must
+    confirm that the terminal finished before the thread says its session
+    ended: a new terminal can reach the server before Herdr lists it.
   - `menu.js`: menus.
   - `git.js`: parsing, `fileTree()` (folders first, single-folder chains
     merged, folded paths skipped, each folder's staged state), `splitRows()`

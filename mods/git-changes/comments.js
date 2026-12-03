@@ -172,6 +172,13 @@ export function sessionTerminal(comment, list = terminals()) {
   return list.find((t) => t.address === comment.terminal && mine(t) && t.state === "live") ?? null;
 }
 
+/** Asks the terminal server, which knows a new terminal before `terminals()` lists it. */
+export async function sessionEnded(comment) {
+  if (!comment.terminal) return true;
+  const r = await hc(["get", "--json", comment.terminal]);
+  return r.code !== 0 || JSON.parse(r.stdout).state !== "live";
+}
+
 /**
  * The last answer the session wrote after the question asked at `since` (ms), or
  * null while there is none: the text of the last assistant record after the

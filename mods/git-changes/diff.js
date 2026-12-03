@@ -336,7 +336,7 @@ export class DiffView {
       try {
         const text = await C.readAnswer(comment, on);
         if (text) this.save(C.withMessage(id, { from: C.providerKeyOf(comment, C.DEFAULT_PROVIDER), text, at: Date.now() }), cx, file);
-        else if (!running) this.failures.set(id, "Its session ended without an answer · right-click → Ask again");
+        else if (!running && await C.sessionEnded(comment)) this.failures.set(id, "Its session ended without an answer · right-click → Ask again");
       } catch (e) { this.failures.set(id, String(e?.message ?? e)); }
       finally { this.reading.delete(id); this.changed(); cx.notify(); }
     });

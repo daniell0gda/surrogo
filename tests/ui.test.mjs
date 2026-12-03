@@ -1219,8 +1219,8 @@ const addSession = (dir, id, age) => {
 };
 addSession(sessions, MAIN_SESSION, 60);
 
-// Stand-in for hc: `run` starts a live terminal that Herdr lists, `send` and `peek` are recorded, `kill` ends it.
-const hcCalls = [];
+// Stand-in for hc: `run` starts a live terminal that Herdr lists, `get` reads it, `send` and `peek` are recorded, `kill` ends it.
+const hcCalls = [], serverTerminals = [];
 let terminalCount = 0;
 H.hc = async (args) => {
   hcCalls.push(args);
@@ -1228,8 +1228,13 @@ H.hc = async (args) => {
     if (H.hcFails) return { code: 1, stdout: "", stderr: H.hcFails };
     const opt = (name) => args[args.indexOf(name) + 1], [labelKey, labelValue] = opt("--label").split("=");
     const address = `t${100 + ++terminalCount}`;
-    H.terminals.push({ address, name: opt("--name"), labels: { [labelKey]: labelValue }, state: "live", status: "working", cwd: opt("--cwd") });
+    const terminal = { address, name: opt("--name"), labels: { [labelKey]: labelValue }, state: "live", status: "working", cwd: opt("--cwd") };
+    H.terminals.push(terminal); serverTerminals.push(terminal);
     return { code: 0, stdout: JSON.stringify({ address, state: "live" }), stderr: "" };
+  }
+  if (args[0] === "get") {
+    const t = serverTerminals.find((x) => x.address === args.at(-1));
+    return t ? { code: 0, stdout: JSON.stringify(t), stderr: "" } : { code: 3, stdout: "", stderr: "no terminal" };
   }
   if (args[0] === "kill") { const t = H.terminals.find((x) => x.address === args[1]); if (t) t.state = "finished"; }
   if (args[0] === "read") { const id = args.at(-1); return { code: 0, stdout: H.terminalScreens?.[id] ?? "", stderr: "" }; }
@@ -1381,6 +1386,17 @@ await test("a session that can't start says why, and Ask again in the thread's m
   talk.render(cx); await settle();
   await answerIn(talk, "zero", "No, drop it.");
   assert.ok(texts(talk.render(cx)).includes("No, drop it."));
+});
+
+await test("a session that Herdr does not list yet keeps its thread waiting for the answer", async () => {
+  await comment(talk, threadKeys(talk).find((k) => k === `t${threadOf(talk, "zero").id}`), "Really?");
+  const terminal = terminalOf(threadOf(talk, "zero"));
+  H.terminals.splice(H.terminals.indexOf(terminal), 1);
+  talk.pollAnswers(cx); await settle();
+  assert.ok(!texts(talk.render(cx)).includes("Its session ended without an answer · right-click → Ask again"));
+  H.terminals.push(terminal);
+  await answerIn(talk, "zero", "Yes, really.");
+  assert.ok(texts(talk.render(cx)).includes("Yes, really."));
 });
 
 await test("a session closed before it answered says so", async () => {

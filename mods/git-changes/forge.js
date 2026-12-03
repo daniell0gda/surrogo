@@ -264,8 +264,28 @@ export function parseGitLabReviewDetail(mrJson, notesJson = "[]") {
     updatedAt: mr.updated_at || "",
     checks,
     comments,
-    files: (mr.changes ?? []).map((f) => ({ path: f.new_path || f.old_path, additions: 0, deletions: 0 })),
+    files: (mr.changes ?? []).map((f) => ({ path: f.new_path || f.old_path, additions: 0, deletions: 0, patch: f.diff || "" })),
   };
+}
+
+/** Splits a unified `git diff` / `gh pr diff` output into a `{ [path]: patch }` map. */
+export function parseUnifiedDiff(raw) {
+  const map = {};
+  const text = String(raw ?? "");
+  if (!text.trim()) return map;
+  const parts = text.split(/^diff --git /m).slice(1);
+  for (const part of parts) {
+    const lines = part.split("\n");
+    const head = lines[0] || "";
+    const plus = lines.find((l) => l.startsWith("+++ b/"));
+    const minus = lines.find((l) => l.startsWith("--- a/"));
+    const m = head.match(/^a\/(.+?) b\/(.+)$/);
+    const path = plus ? plus.slice(6) : minus ? minus.slice(6) : m ? m[2] : "";
+    if (!path) continue;
+    const hunkIdx = lines.findIndex((l) => l.startsWith("@@") || l.startsWith("Binary files "));
+    map[path] = (hunkIdx >= 0 ? lines.slice(hunkIdx) : lines.slice(1)).join("\n").trimEnd();
+  }
+  return map;
 }
 
 export function parseGitHubIssues(json) {
@@ -439,6 +459,15 @@ export async function loadReviewDetail(execFn, forge, number, opts) {
     runCli(execFn, forge, ["api", `projects/:fullpath/merge_requests/${number}/discussions`], opts).catch(() => "[]"),
   ]);
   return parseGitLabReviewDetail(mrOut, notesOut);
+}
+
+/** Fetches the unified diff for a PR/MR and returns `{ [path]: patch }`. */
+export async function loadReviewDiff(execFn, forge, number, opts) {
+  const args = forge.kind === "github"
+    ? ["pr", "diff", String(number)]
+    : ["mr", "diff", String(number)];
+  const out = await runCli(execFn, forge, args, opts);
+  return parseUnifiedDiff(out);
 }
 
 export async function loadIssueDetail(execFn, forge, number, opts) {

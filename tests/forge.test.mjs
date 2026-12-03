@@ -168,6 +168,26 @@ test("agentTaskArgv adds -i for agy so Herdr's trailing task argument is accepte
   assert.deepEqual(F.agentTaskArgv(["codex", "--yolo"]), ["codex", "--yolo"]);
 });
 
+test("parseUnifiedDiff splits a PR diff by file path", () => {
+  const raw = [
+    "diff --git a/src/a.js b/src/a.js",
+    "index 111..222 100644",
+    "--- a/src/a.js",
+    "+++ b/src/a.js",
+    "@@ -1,2 +1,2 @@",
+    "-old",
+    "+new",
+    "diff --git a/src/b.js b/src/b.js",
+    "--- a/src/b.js",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-gone",
+  ].join("\n");
+  const diffs = F.parseUnifiedDiff(raw);
+  assert.equal(diffs["src/a.js"], "@@ -1,2 +1,2 @@\n-old\n+new");
+  assert.equal(diffs["src/b.js"], "@@ -1 +0,0 @@\n-gone");
+});
+
 await atest("the worktree is created from origin/HEAD, on the issue branch, next to the repository", async () => {
   const ex = scriptedExec(ok("origin/main\n"), ok(""));
   const made = await F.createIssueWorktree(ex.fn, { root: "/Users/me/git/surrogo", on: null, number: 11, title: "Start an agent" });

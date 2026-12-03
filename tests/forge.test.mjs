@@ -159,6 +159,15 @@ test("the agent prompt carries the issue and the person's instructions, with a d
   assert.ok(F.issuePrompt({ number: 2, title: "t", body: "" }).includes("(no description)"));
 });
 
+test("agentTaskArgv adds -i for agy so Herdr's trailing task argument is accepted interactively", () => {
+  assert.deepEqual(F.agentTaskArgv(["agy", "--dangerously-skip-permissions"]), ["agy", "--dangerously-skip-permissions", "-i"]);
+  assert.deepEqual(F.agentTaskArgv(["/usr/local/bin/agy"]), ["/usr/local/bin/agy", "-i"]);
+  assert.deepEqual(F.agentTaskArgv(["agy", "-i"]), ["agy", "-i"]);
+  assert.deepEqual(F.agentTaskArgv(["agy", "--prompt-interactive"]), ["agy", "--prompt-interactive"]);
+  assert.deepEqual(F.agentTaskArgv(["claude", "--permission-mode", "bypassPermissions"]), ["claude", "--permission-mode", "bypassPermissions"]);
+  assert.deepEqual(F.agentTaskArgv(["codex", "--yolo"]), ["codex", "--yolo"]);
+});
+
 await atest("the worktree is created from origin/HEAD, on the issue branch, next to the repository", async () => {
   const ex = scriptedExec(ok("origin/main\n"), ok(""));
   const made = await F.createIssueWorktree(ex.fn, { root: "/Users/me/git/surrogo", on: null, number: 11, title: "Start an agent" });

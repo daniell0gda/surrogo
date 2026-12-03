@@ -259,7 +259,7 @@ export class ForgeView {
       try {
         const made = await F.createIssueWorktree(exec, { root, on, number: issue.number, title: issue.title });
         const task = F.issuePrompt(issue, instructions, forge.repo);
-        run("tab.new", { space, folder: made.path, name: `#${issue.number} ${agent.name}`, argv: agent.run, task, focus: true });
+        run("tab.new", { space, folder: made.path, name: `#${issue.number} ${agent.name}`, argv: F.agentTaskArgv(agent.run), task, focus: true });
         notify({ title: "Agent started", body: `${agent.name} on ${made.branch}`, level: "success" });
       } catch (e) {
         notify({ title: "Could not start the agent", body: String(e?.message ?? e), level: "error" });

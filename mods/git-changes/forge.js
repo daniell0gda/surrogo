@@ -490,6 +490,19 @@ export const issuePrompt = (issue, instructions = "", repo = "") => {
   return lines.join("\n");
 };
 
+/**
+ * Command argv for `tab.new` when a `task` is passed. Herdr appends `task` as a positional
+ * argument, which `agy` rejects unless preceded by `-i` (`--prompt-interactive`).
+ */
+export const agentTaskArgv = (run) => {
+  const argv = Array.isArray(run) ? [...run] : [];
+  const bin = String(argv[0] ?? "").split(/[\\/]/).pop();
+  if (bin === "agy" && !argv.some((a) => a === "-i" || a === "--prompt-interactive" || a === "-p" || a === "--print" || a === "--prompt")) {
+    argv.push("-i");
+  }
+  return argv;
+};
+
 const gitOut = async (execFn, args, opts) => {
   let r;
   try { r = await execFn("git", args, { timeout: 20000, ...opts }); }

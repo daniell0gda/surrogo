@@ -1170,6 +1170,24 @@ export class Panel {
           it.assignees?.length ? `→ ${it.assignees.map((a) => `@${a}`).join(", ")}` : "",
           it.commentCount ? `💬 ${it.commentCount}` : "",
         ].filter(Boolean).join(" · ");
+        const linkedReviews = it.kind === "issue" ? it.linkedReviews : null;
+        const linkedReviewBadges = it.kind !== "issue" || linkedReviews === undefined ? null
+          : !Array.isArray(linkedReviews) ? [div().px(5).py(1).rounded(4).bg(t.background).text_size(10).text_color(t.dim).child("PR?")]
+            : !linkedReviews.length ? null
+              : linkedReviews.slice(0, 3).map((pr, pi) => {
+                const isOpen = ["open", "opened"].includes(String(pr.state).toLowerCase());
+                const status = isOpen ? (pr.draft ? "draft" : "otwarty") : String(pr.state || "closed").toLowerCase();
+                const label = `${this.forge?.singular ?? "PR"} #${pr.number} · ${status}`;
+                const color = t.ansi3 ?? t.accent;
+                return div().id(`forge-issue-${it.number}-pr-${pi}`).px(5).py(1).rounded(4).bg(isOpen ? color + "22" : t.background)
+                  .text_size(10).text_color(isOpen ? color : t.muted).cursor_pointer()
+                  .tooltip(pr.title || label)
+                  .on_click((event, cx) => { cx.stop_propagation(); openExternal(pr.url); })
+                  .child(label);
+              });
+        if (Array.isArray(linkedReviewBadges) && linkedReviews.length > 3) {
+          linkedReviewBadges.push(div().text_size(10).text_color(t.dim).child(`+${linkedReviews.length - 3}`));
+        }
         return v_flex().id(`forge-${it.kind}-${it.number}`).px(8).py(6).gap(2).rounded(6).cursor_pointer().border_1().border_color(t.border).bg(t.raised)
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.pickForge(it, cx))
@@ -1178,6 +1196,7 @@ export class Panel {
             .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(it.title))
             .when(Boolean(dot), (e) => e.child(div().flex_none().text_size(11).text_color(dot.color).child(dot.text))))
           .when(Boolean(meta), (e) => e.child(div().truncate().text_size(11).text_color(t.dim).child(meta)))
+          .when(Boolean(linkedReviewBadges), (e) => e.child(h_flex().gap(4).pt(2).flex_wrap().children(linkedReviewBadges)))
           .when(Boolean(it.labels?.length), (e) => e.child(h_flex().gap(4).flex_wrap().pt(2)
             .children(it.labels.slice(0, 5).map((l, li) => div().id(`forge-${it.kind}-${it.number}-lbl-${li}`).px(5).py(1).rounded(4)
               .bg(this.forgeLabel === l ? t.accent + "33" : t.accent + "1a").text_size(10.5).text_color(t.accent).cursor_pointer()

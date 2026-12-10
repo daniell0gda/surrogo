@@ -456,3 +456,80 @@ export async function postComment(execFn, forge, item, body, opts) {
     : (item.kind === "review" ? ["mr", "note", n, "--message", text] : ["issue", "note", n, "--message", text]);
   await runCli(execFn, forge, args, opts);
 }
+
+/** A branch-safe slug of an issue title: lowercase ASCII words joined by "-", at most 40 characters. */
+export const issueSlug = (title) => String(title ?? "")
+  .toLowerCase().replace(/ł/g, "l") // "ł" has no decomposition, so NFKD alone would drop it
+  .normalize("NFKD").replace(/[̀-ͯ]/g, "")
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+
+/** The branch for an issue, named by the repository rule `issue/<number>_<short-description>`. */
+export const issueBranchName = (number, title) => `issue/${number}_${issueSlug(title) || "work"}`;
+
+/** The folder of an issue's worktree: next to the repository, as `<repo>-issue-<number>`. */
+export const issueWorktreePath = (root, number) => {
+  const clean = String(root).replace(/\/+$/, "");
+  const cut = clean.lastIndexOf("/");
+  return `${clean.slice(0, cut)}/${clean.slice(cut + 1)}-issue-${number}`;
+};
+
+const DEFAULT_AGENT_INSTRUCTIONS = "Work on this issue in this worktree. Keep the change small, follow the repository's AGENTS.md or CLAUDE.md, and commit your work on the branch.";
+
+/** The first message for the agent: the issue (number, title, URL, description) and the person's own instructions. */
+export const issuePrompt = (issue, instructions = "", repo = "") => {
+  const lines = [`Work on issue #${issue.number}${repo ? ` of ${repo}` : ""}: ${String(issue.title ?? "").trim()}`];
+  if (issue.url) lines.push(`Issue: ${issue.url}`);
+  lines.push("", "Issue description:", String(issue.body ?? "").trim() || "(no description)",
+    "", "Instructions:", String(instructions ?? "").trim() || DEFAULT_AGENT_INSTRUCTIONS);
+  return lines.join("\n");
+};
+
+/**
+ * Command argv for `tab.new` when a `task` is passed. Herdr appends `task` as a positional
+ * argument, which `agy` rejects unless preceded by `-i` (`--prompt-interactive`).
+ */
+export const agentTaskArgv = (run) => {
+  const argv = Array.isArray(run) ? [...run] : [];
+  const bin = String(argv[0] ?? "").split(/[\\/]/).pop();
+  if (bin === "agy" && !argv.some((a) => a === "-i" || a === "--prompt-interactive" || a === "-p" || a === "--print" || a === "--prompt")) {
+    argv.push("-i");
+  }
+  return argv;
+};
+
+const gitOut = async (execFn, args, opts) => {
+  let r;
+  try { r = await execFn("git", args, { timeout: 20000, ...opts }); }
+  catch (e) { throw new Error(String(e?.message ?? e)); }
+  if (r.code !== 0) throw new Error(String(r.stderr || r.stdout || `git ${args[0]} failed`).trim());
+  return String(r.stdout ?? "").trim();
+};
+
+/** The checkouts from `git worktree list --porcelain`, the main one first: { path, branch } each. */
+export const parseWorktreeList = (text) => String(text ?? "").split(/\n\s*\n/).map((block) => {
+  const path = block.match(/^worktree (.+)$/m)?.[1];
+  return path ? { path, branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? null } : null;
+}).filter(Boolean);
+
+/**
+ * Creates the worktree for an issue. The remote is fetched first, then the new branch
+ * `issue/<number>_<slug>` starts from the remote's default branch (origin/HEAD) without tracking
+ * it, so `git push` publishes the issue branch under its own name. The folder sits next to the
+ * main checkout as `<repo>-issue-<number>`, even when `root` is one of its linked worktrees.
+ * Running it again reuses the worktree or branch that already exists. Returns { branch, path, base, reused }.
+ */
+export async function createIssueWorktree(execFn, { root, on, number, title }) {
+  const git = (args, timeout = 20000) => gitOut(execFn, args, { cwd: root, on, timeout });
+  await git(["fetch", "origin"], 600000);
+  const base = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).catch(() => "");
+  if (!base) throw new Error("origin/HEAD is not set — run `git remote set-head origin -a` in the repository");
+  const checkouts = parseWorktreeList(await git(["worktree", "list", "--porcelain"]));
+  const branch = issueBranchName(number, title);
+  const path = issueWorktreePath(checkouts[0]?.path ?? root, number);
+  const existing = checkouts.find((c) => c.path === path);
+  if (existing) return { branch: existing.branch ?? branch, path, base, reused: true };
+  const branchExists = await git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).then(() => true, () => false);
+  if (branchExists) await git(["worktree", "add", path, branch], 600000);
+  else await git(["worktree", "add", "--no-track", "-b", branch, path, base], 600000);
+  return { branch, path, base, reused: false };
+}

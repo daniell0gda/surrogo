@@ -1777,6 +1777,80 @@ await test("a GitHub remote adds optional PRs and Issues tabs, CI status chip, a
   }
 });
 
+await test("an open issue starts the chosen agent in a new worktree next to the repo, in the worktree's own space", async () => {
+  const { existsSync } = await import("node:fs");
+  const agentRepo = join(base, "agent-repo");
+  mkdirSync(agentRepo);
+  const agit = (...a) => execFileSync("git", a, { cwd: agentRepo, env, encoding: "utf8" });
+  agit("init", "-q", "-b", "main");
+  agit("remote", "add", "origin", "git@github.com:daniell0gda/herdr-git-changes.git");
+  writeFileSync(join(agentRepo, "a.js"), "export const x = 1;\n");
+  agit("add", "."); agit("commit", "-qm", "init");
+  // The default branch as a fetched clone has it: origin/main at HEAD, and origin/HEAD pointing at it.
+  agit("update-ref", "refs/remotes/origin/main", "HEAD");
+  agit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  // Starting an agent fetches origin, so origin is a local bare repository. The GitHub URL stays as
+  // a second remote, which is how the forge is found (git remote -v shows the origin URL as set).
+  const originBare = join(base, "agent-origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originBare], { env });
+  agit("remote", "set-url", "origin", originBare);
+  agit("remote", "add", "github", "git@github.com:daniell0gda/herdr-git-changes.git");
+  agit("push", "-q", "origin", "main");
+
+  const savedExec = H.exec, savedKnown = H.knownAgents, savedProps = H.currentProps;
+  H.exec = async (cmd, args, opts) => {
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "list") return { code: 0, stdout: JSON.stringify([{ number: 5, title: "Start an agent", state: "OPEN", author: { login: "alice" }, assignees: [], labels: [], comments: [], url: "https://github.com/daniell0gda/herdr-git-changes/issues/5" }]), stderr: "" };
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ number: 5, title: "Start an agent", body: "Make it work", state: "OPEN", author: { login: "alice" }, assignees: [], labels: [], comments: [], url: "https://github.com/daniell0gda/herdr-git-changes/issues/5" }), stderr: "" };
+    if (cmd === "gh") return { code: 0, stdout: "[]", stderr: "" };
+    return savedExec(cmd, args, opts);
+  };
+  H.knownAgents = async () => [
+    { key: "claude", name: "Claude Code", run: ["claude"], installed: true, agent: true },
+    { key: "codex", name: "Codex", run: ["codex", "--no-daemon"], installed: true, agent: true },
+  ];
+  H.currentProps = { folder: agentRepo };
+  H.runs = [];
+  try {
+    const p = new Panel(); p.init(cx); await settle();
+    byId(p.render(cx), "tab-issues").handlers.click({}, cx);
+    await settle();
+    byId(p.render(cx), "forge-issue-5").handlers.click({}, cx);
+    await settle();
+
+    H.currentProps = { role: "forge", space: "sp1" };
+    const fv = new ForgeView(); fv.init(cx); await settle();
+    fv.render(cx); await settle();
+    const suffix = (tree, s) => walk(tree).find((n) => typeof n.id === "string" && n.id.endsWith(s));
+    const shown = fv.render(cx);
+    assert.ok(suffix(shown, "-agent-claude") && suffix(shown, "-agent-codex"), "an open issue offers the installed agents");
+    // Herdr's space.new and tab.new both carry argv only when they start an agent.
+    const agentStarts = () => H.runs.filter(([n, a]) => (n === "tab.new" || n === "space.new") && a.argv);
+    assert.equal(agentStarts().length, 0, "nothing starts until Start agent is clicked");
+
+    suffix(shown, "-agent-codex").handlers.click({}, cx);
+    await settle();
+    suffix(fv.render(cx), "-start-agent").handlers.click({}, cx);
+    for (let i = 0; i < 20 && agentStarts().length === 0; i++) await settle();
+
+    const worktree = join(base, "agent-repo-issue-5");
+    assert.ok(existsSync(worktree), "the worktree is created next to the repository");
+    assert.ok(execFileSync("git", ["-C", agentRepo, "branch", "--list", "issue/5_start-an-agent"], { encoding: "utf8" }).includes("issue/5_start-an-agent"), "on the issue branch");
+    const [kind, opened] = agentStarts()[0] ?? [];
+    assert.ok(opened, "a space opens with the agent");
+    assert.equal(kind, "space.new", "the worktree gets its own space, nested under the repository, as herdr's new worktree does");
+    assert.equal(opened.folder, worktree, "the space is the issue's worktree");
+    assert.equal(opened.machine, "", "on this machine");
+    assert.equal(opened.name, undefined, "the space is unnamed, so it follows its folder");
+    assert.deepEqual(opened.argv, ["codex", "--no-daemon"], "running the chosen agent");
+    assert.ok(opened.task.startsWith("Work on issue #5 of daniell0gda/herdr-git-changes: Start an agent"), opened.task);
+    assert.ok(opened.task.includes("Make it work"), "the issue description is in the first message");
+    assert.ok(H.notes.some((n) => n.title === "Agent started" && n.level === "success"), "the start is reported");
+  } finally {
+    H.exec = savedExec; H.knownAgents = savedKnown; H.currentProps = savedProps;
+    localStorage.setItem("forgeTabs", "1"); localStorage.setItem("tab", "changes");
+  }
+});
+
 await test("switching the comment provider lets any Herdr-supported AI CLI answer diff threads", async () => {
   const { commentProviders, terminalAnswerAfter } = await import(pathToFileURL(join(lib, "comments.js")).href);
   const filtered = commentProviders([

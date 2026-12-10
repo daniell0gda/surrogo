@@ -5,6 +5,14 @@ import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
 import { exec, theme, props, shared, setShared, spaces, panes, run, notify, window as appWindow } from "herdr";
 import * as F from "./forge.js";
 import { icon } from "./menu.js";
+import { loadProviders } from "./comments.js";
+
+// The space already made for a checkout on `on`: its folder is the checkout, or one of its terminals is in it.
+const spaceAt = (path, on) => {
+  const all = panes();
+  return spaces().find((s) => (s.machine ?? null) === (on ?? null)
+    && (s.folder === path || (s.tabs ?? []).some((c) => all.some((p) => p.tab === c.id && p.cwd === path))));
+};
 
 const VIEW_KEY = "git-changes.forgeView";
 
@@ -60,6 +68,10 @@ export class ForgeView {
     this.posting = false;
     this.commentBox = TextareaState.new({ placeholder: "Write a comment…", rows: 3 });
     this.commentBox.on("submit", (e, cx) => { if (e.secondary) this.submitComment(cx); });
+    this.agents = null;          // AI CLIs that can start on an issue, loaded when an issue opens
+    this.agentKey = null;        // the one picked for the next start
+    this.starting = false;
+    this.instructionBox = TextareaState.new({ placeholder: "Instructions for the agent (optional)", rows: 3 });
     this.sync(cx);
   }
 
@@ -89,6 +101,17 @@ export class ForgeView {
     this.detail = null;
     this.error = null;
     this.reload(cx);
+    if (e.item?.kind === "issue") this.loadAgents(cx);
+  }
+
+  loadAgents(cx) {
+    const on = this.source?.on ?? null;
+    cx.spawn(async (cx) => {
+      const agents = await loadProviders(on).catch(() => []);
+      this.agents = agents;
+      this.agentKey = agents.some((a) => a.key === this.agentKey) ? this.agentKey : agents[0]?.key ?? null;
+      cx.notify();
+    });
   }
 
   reload(cx) {
@@ -195,6 +218,66 @@ export class ForgeView {
         .when(f.deletions > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.deletions}`)))));
   }
 
+  // Starting an agent is offered on open issues of a known repository.
+  canStartAgent(d) {
+    return d?.kind === "issue" && d.state === "open" && Boolean(this.source?.forge);
+  }
+
+  agentSection(t) {
+    const chip = (a) => h_flex().id(`${this.uid}-agent-${a.key}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
+      .text_size(11.5).border_1().border_color(this.agentKey === a.key ? t.accent + "66" : t.border)
+      .bg(this.agentKey === a.key ? t.accent + "1a" : t.background)
+      .text_color(this.agentKey === a.key ? t.accent : t.foreground).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.agentKey = a.key; cx.notify(); })
+      .child(a.name);
+    const agent = (this.agents ?? []).find((a) => a.key === this.agentKey);
+    return v_flex().p(12).gap(8).rounded(8).border_1().border_color(t.border).bg(t.raised)
+      .child(div().font_semibold().text_size(12).text_color(t.muted).child("Work on this issue"))
+      .child(this.agents === null
+        ? div().text_size(11.5).text_color(t.dim).child("Looking for agents…")
+        : this.agents.length === 0
+          ? div().text_size(11.5).text_color(t.dim).child("No AI CLI is installed on this machine.")
+          : h_flex().gap(6).children(this.agents.map(chip)))
+      .when(this.agents?.length > 0, (e) => e
+        .child(div().p(6).rounded(6).border_1().border_color(t.border).bg(t.background)
+          .child(Textarea.new(this.instructionBox).w_full().h(64).text_size(12).text_color(t.foreground)))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+            .child(agent ? `${agent.name} works in a new worktree, in its own space` : "Pick an agent"))
+          .child(h_flex().id(`${this.uid}-start-agent`).h(24).px(10).items_center().rounded(6)
+            .cursor_pointer().text_size(11.5).font_semibold()
+            .bg(agent && !this.starting ? t.accent : t.raised).text_color(agent && !this.starting ? t.background : t.dim)
+            .hover((s) => s.opacity(0.9))
+            .on_click((_e, cx) => this.startAgent(cx))
+            .child(this.starting ? "Starting…" : "Start agent"))));
+  }
+
+  // Creates the issue's worktree and starts the chosen agent in it, in the worktree's own space
+  // (the space nests under the repository in the sidebar), as herdr's "new worktree" does.
+  startAgent(cx) {
+    const agent = (this.agents ?? []).find((a) => a.key === this.agentKey);
+    if (this.starting || !agent || !this.detail || !this.source?.forge) return;
+    const { root, on, forge } = this.source, issue = this.detail;
+    const instructions = this.instructionBox.value();
+    this.starting = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const made = await F.createIssueWorktree(exec, { root, on, number: issue.number, title: issue.title });
+        const task = F.issuePrompt(issue, instructions, forge.repo);
+        const argv = F.agentTaskArgv(agent.run);
+        const own = spaceAt(made.path, on);
+        if (own) run("tab.new", { space: own.id, folder: made.path, name: `#${issue.number} ${agent.name}`, argv, task, focus: true });
+        else run("space.new", { folder: made.path, machine: on ?? "", argv, task, focus: true });
+        notify({ title: "Agent started", body: `${agent.name} on ${made.branch}${made.reused ? " (existing worktree)" : ""}`, level: "success" });
+      } catch (e) {
+        notify({ title: "Could not start the agent", body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.starting = false; cx.notify();
+      }
+    });
+  }
+
   submitComment(cx) {
     const body = this.commentBox.value().trim();
     if (!body || this.posting || !this.item || !this.source?.forge) return;
@@ -236,6 +319,7 @@ export class ForgeView {
       .when(metas.length > 0, (e) => e.child(v_flex().gap(6).children(metas)))
       .child(v_flex().p(12).rounded(8).border_1().border_color(t.border).bg(t.raised)
         .child(TextView.markdown(`${this.uid}-body`, d.body?.trim() || "_No description provided._").selectable().w_full()))
+      .when(this.canStartAgent(d), (e) => e.child(this.agentSection(t)))
       .when(Boolean(d.checks?.length), (e) => e.child(this.checksSection(d.checks, t)))
       .child(this.commentsSection(d.comments, t))
       .child(this.commentComposer(t));

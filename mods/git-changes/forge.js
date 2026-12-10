@@ -340,6 +340,7 @@ export function parseGitLabIssueDetail(json, notesJson = "[]") {
 const GH_PR_LIST_FIELDS = "number,title,state,isDraft,author,assignees,reviewRequests,reviewDecision,headRefName,baseRefName,updatedAt,url,statusCheckRollup,comments,labels";
 const GH_PR_VIEW_FIELDS = `${GH_PR_LIST_FIELDS},body,reviews,files`;
 const GH_ISSUE_FIELDS = "number,title,state,author,assignees,labels,updatedAt,url,comments";
+const GH_ISSUE_LINKED_PR_FIELDS = "number,title,state,isDraft,url,closingIssuesReferences";
 const GH_RUN_FIELDS = "databaseId,displayTitle,name,status,conclusion,url,workflowName,updatedAt";
 
 export const reviewListArgs = (forge, state = "open") => (forge.kind === "github"
@@ -417,7 +418,32 @@ export async function listReviews(execFn, forge, state, opts) {
 
 export async function listIssues(execFn, forge, state, opts) {
   const out = await runCli(execFn, forge, issueListArgs(forge, state), opts);
-  return forge.kind === "github" ? parseGitHubIssues(out) : parseGitLabIssues(out);
+  const issues = forge.kind === "github" ? parseGitHubIssues(out) : parseGitLabIssues(out);
+  if (forge.kind === "github") {
+    // A PR's closingIssuesReferences is the forge's explicit issue-to-PR link.
+    // Fetch once for the list rather than issuing one request for every issue.
+    const prsOut = await runCli(execFn, forge, ["pr", "list", "--state", "all", "--limit", "1000", "--json", GH_ISSUE_LINKED_PR_FIELDS], opts).catch(() => null);
+    if (prsOut === null) return issues.map((issue) => ({ ...issue, linkedReviews: undefined }));
+    const byIssue = new Map(issues.map((issue) => [Number(issue.number), []]));
+    for (const pr of JSON.parse(prsOut || "[]")) {
+      for (const ref of pr.closingIssuesReferences ?? []) {
+        const linked = byIssue.get(Number(ref.number));
+        if (linked) linked.push({ number: pr.number, title: pr.title || "", state: pr.state || "open", draft: Boolean(pr.isDraft), url: pr.url || "", kind: "review" });
+      }
+    }
+    return issues.map((issue) => ({ ...issue, linkedReviews: byIssue.get(Number(issue.number)) ?? [] }));
+  }
+  const linked = await Promise.all(issues.map(async (issue) => {
+    try {
+      const raw = await runCli(execFn, forge, ["api", `projects/:fullpath/issues/${issue.number}/related_merge_requests`], opts);
+      const mrs = JSON.parse(raw || "[]");
+      return (Array.isArray(mrs) ? mrs : []).map((mr) => ({
+        number: mr.iid ?? mr.number, title: mr.title || "", state: mr.state || "opened",
+        draft: Boolean(mr.draft), url: mr.web_url || "", kind: "review",
+      }));
+    } catch { return null; }
+  }));
+  return issues.map((issue, i) => ({ ...issue, linkedReviews: linked[i] }));
 }
 
 export async function loadReviewDetail(execFn, forge, number, opts) {

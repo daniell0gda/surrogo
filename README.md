@@ -293,6 +293,10 @@ is stored in the mod: it runs your own `gh` or `glab`, signed in as you.
 - **The lists** load when you open the tab. Open and Closed switch the state.
   A label button filters by label, and so does a click on a label of a card.
   The filter box searches the number, title, author and labels.
+- **Issue links:** an issue card shows linked PRs / MRs with their state. GitHub
+  links come from PRs that list the issue as one they close; GitLab links use
+  the forge's related merge requests. Linked open PRs are marked as open or
+  draft, closed ones show their state, and the links open in your browser.
 - **Click a card** to open it in the main area, one tab per space: the
   description as Markdown, assignees, reviewers with their review state,
   labels, CI checks, the comments (inline review comments too), and for a PR

@@ -58,8 +58,13 @@ export class ForgeView {
     this.error = null;
     this.loading = false;
     this.posting = false;
+    this.acting = null;         // "approve" or "merge" while the CLI runs
+    this.confirmMerge = false;  // the squash merge waits for a second click
     this.commentBox = TextareaState.new({ placeholder: "Write a comment…", rows: 3 });
     this.commentBox.on("submit", (e, cx) => { if (e.secondary) this.submitComment(cx); });
+    this.fileDiffs = null;
+    this.loadingDiff = false;
+    this.expandedFiles = new Set();
     this.sync(cx);
   }
 
@@ -86,8 +91,12 @@ export class ForgeView {
     this.item = e.item;
     this.source = e.source;
     this.subtab = "overview";
+    this.confirmMerge = false;
     this.detail = null;
     this.error = null;
+    this.fileDiffs = null;
+    this.loadingDiff = false;
+    this.expandedFiles = new Set();
     this.reload(cx);
   }
 
@@ -96,6 +105,8 @@ export class ForgeView {
     const seen = this.seen, item = this.item, { root, on, forge } = this.source;
     this.loading = true;
     this.error = null;
+    this.fileDiffs = null;
+    this.loadingDiff = false;
     cx.spawn(async (cx) => {
       try {
         const opts = { cwd: root, on };
@@ -133,7 +144,11 @@ export class ForgeView {
       .text_color(this.subtab === id ? t.foreground : t.muted)
       .when(this.subtab === id, (e) => e.bg(t.selected))
       .hover((s) => s.text_color(t.foreground))
-      .on_click((_e, cx) => { this.subtab = id; cx.notify(); })
+      .on_click((_e, cx) => {
+        this.subtab = id;
+        if (id === "files") this.loadDiff(cx);
+        cx.notify();
+      })
       .child(label);
     return v_flex().flex_none().border_b(1).border_color(t.border)
       .child(h_flex().h(40).px(12).gap(8).items_center()
@@ -186,14 +201,114 @@ export class ForgeView {
         .child(TextView.markdown(`${this.uid}-c-${i}`, c.body || "_(empty)_").selectable().w_full())));
   }
 
+  loadDiff(cx) {
+    if (this.fileDiffs || this.loadingDiff || !this.item || this.item.kind !== "review" || !this.source?.forge) return;
+    const inline = {};
+    for (const f of this.detail?.files ?? []) if (f.patch) inline[f.path] = f.patch;
+    if (Object.keys(inline).length) { this.fileDiffs = inline; return; }
+    const seen = this.seen, number = this.item.number, { root, on, forge } = this.source;
+    this.loadingDiff = true;
+    cx.spawn(async (cx) => {
+      try {
+        const diffs = await F.loadReviewDiff(exec, forge, number, { cwd: root, on });
+        if (seen === this.seen) this.fileDiffs = diffs;
+      } catch {
+        if (seen === this.seen) this.fileDiffs = {};
+      } finally {
+        if (seen === this.seen) { this.loadingDiff = false; cx.notify(); }
+      }
+    });
+  }
+
+  diffPatchView(patch, t) {
+    if (this.loadingDiff) return div().px(10).py(8).text_size(11.5).text_color(t.dim).child("Loading diff…");
+    if (!patch) return div().px(10).py(8).text_size(11.5).text_color(t.dim).child("No text diff available.");
+    const lines = patch.split("\n");
+    return v_flex().w_full().py(4).bg(t.background).font_family("JetBrains Mono").text_size(11.5)
+      .children(lines.map((line) => {
+        const isAdd = line.startsWith("+") && !line.startsWith("+++");
+        const isDel = line.startsWith("-") && !line.startsWith("---");
+        const isHunk = line.startsWith("@@");
+        const row = div().w_full().px(10).py(1);
+        if (isAdd) return row.bg(t.ansi2 + "18").text_color(t.ansi2).child(line);
+        if (isDel) return row.bg(t.ansi1 + "18").text_color(t.ansi1).child(line);
+        if (isHunk) return row.bg(t.accent + "14").text_color(t.accent).child(line);
+        return row.text_color(t.muted).child(line || " ");
+      }));
+  }
+
   filesSection(files, t) {
     return v_flex().p(12).gap(4)
-      .children(files.map((f, i) => h_flex().id(`${this.uid}-f-${i}`).h(26).px(8).gap(8).items_center().rounded(5).border_1().border_color(t.border).bg(t.raised)
-        .child(svg(icon("file")).size(13).flex_none().text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).child(f.path))
-        .when(f.additions > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.additions}`)))
-        .when(f.deletions > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.deletions}`)))));
+      .children(files.map((f, i) => {
+        const open = this.expandedFiles.has(f.path);
+        const patch = f.patch || this.fileDiffs?.[f.path] || "";
+        return v_flex().rounded(5).border_1().border_color(t.border).bg(t.raised).overflow_hidden()
+          .child(h_flex().id(`${this.uid}-f-${i}`).h(26).px(8).gap(8).items_center().cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => {
+              if (open) this.expandedFiles.delete(f.path);
+              else { this.expandedFiles.add(f.path); this.loadDiff(cx); }
+              cx.notify();
+            })
+            .child(div().w(10).text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
+            .child(svg(icon("file")).size(13).flex_none().text_color(t.muted))
+            .child(div().flex_1().min_w(0).truncate().text_size(12).child(f.path))
+            .when(f.additions > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.additions}`)))
+            .when(f.deletions > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.deletions}`))))
+          .when(open, (e) => e.child(div().border_t(1).border_color(t.border).child(this.diffPatchView(patch, t))));
+      }));
   }
+
+  // Approve and squash merge are offered on open PRs/MRs only: a draft shows as "draft" and cannot merge.
+  canAct(d) {
+    return d?.kind === "review" && ["open", "opened"].includes(d.state) && Boolean(this.source?.forge);
+  }
+
+  actionBar(d, t) {
+    const busy = this.acting;
+    const button = (id, text, { primary = false, onClick }) => h_flex().id(`${this.uid}-${id}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
+      .text_size(11.5).font_semibold().border_1().border_color(primary ? t.accent : t.border)
+      .bg(primary ? t.accent : t.raised).text_color(primary ? t.background : t.foreground)
+      .hover((s) => s.opacity(0.9)).on_click((_e, cx) => { if (!this.acting) onClick(cx); })
+      .child(text);
+    return h_flex().id(`${this.uid}-actions`).gap(8).items_center()
+      .when(this.source?.forge?.kind === "gitlab", (e) => e.child(button("approve", busy === "approve" ? "Approving…" : "Approve", { onClick: (cx) => this.approve(cx) })))
+      .when(!this.confirmMerge, (e) => e.child(button("merge", "Squash & merge…", {
+        primary: true, onClick: (cx) => { this.confirmMerge = true; cx.notify(); },
+      })))
+      .when(this.confirmMerge, (e) => e
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(`Squash into ${d.base || "the target branch"}?`))
+        .child(button("merge-confirm", busy === "merge" ? "Merging…" : "Confirm squash merge", {
+          primary: true, onClick: (cx) => this.squashMerge(cx),
+        }))
+        .child(button("merge-cancel", "Cancel", { onClick: (cx) => { this.confirmMerge = false; cx.notify(); } })));
+  }
+
+  // Runs one forge action, then reloads the detail and reports the CLI's own result or error.
+  runAction(cx, action, label, run) {
+    if (this.acting || !this.item || !this.source?.forge) return;
+    const { root, on, forge } = this.source, item = this.item;
+    const ref = forge.kind === "gitlab" ? "!" : "#";
+    // The head shown on screen; the forge refuses the action if the branch has moved since.
+    const headSha = this.detail?.headSha ?? "";
+    this.acting = action;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await run(exec, forge, item.number, { cwd: root, on }, headSha);
+        notify({ title: label, body: `${forge.singular} ${ref}${item.number}`, level: "success" });
+        this.reload(cx);
+      } catch (e) {
+        notify({ title: `${label} failed`, body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.acting = null; this.confirmMerge = false; cx.notify();
+      }
+    });
+  }
+
+  approve(cx) { this.runAction(cx, "approve", "Approved", F.approveReview); }
+
+  squashMerge(cx) { this.runAction(cx, "merge", "Squash merged", F.squashMergeReview); }
 
   submitComment(cx) {
     const body = this.commentBox.value().trim();
@@ -234,6 +349,7 @@ export class ForgeView {
     ].filter(Boolean);
     return v_flex().p(14).gap(12)
       .when(metas.length > 0, (e) => e.child(v_flex().gap(6).children(metas)))
+      .when(this.canAct(d), (e) => e.child(this.actionBar(d, t)))
       .child(v_flex().p(12).rounded(8).border_1().border_color(t.border).bg(t.raised)
         .child(TextView.markdown(`${this.uid}-body`, d.body?.trim() || "_No description provided._").selectable().w_full()))
       .when(Boolean(d.checks?.length), (e) => e.child(this.checksSection(d.checks, t)))

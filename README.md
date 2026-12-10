@@ -293,10 +293,22 @@ is stored in the mod: it runs your own `gh` or `glab`, signed in as you.
 - **The lists** load when you open the tab. Open and Closed switch the state.
   A label button filters by label, and so does a click on a label of a card.
   The filter box searches the number, title, author and labels.
+- **Reviewing me:** on the PRs / MRs tab, this chip shows only the PRs or MRs
+  where you are a reviewer, in the repository you have open. The filter runs on
+  the forge: `glab mr list --reviewer=@me` on GitLab, and `review-requested:@me`
+  on GitHub, which lists the PRs where a review is still requested from you.
+  Both lists go up to 100 items.
 - **Click a card** to open it in the main area, one tab per space: the
   description as Markdown, assignees, reviewers with their review state,
   labels, CI checks, the comments (inline review comments too), and for a PR
   or an MR its changed files. A box at the end posts a comment (⌘↩).
+- **Approve and Squash & merge:** on an open PR or MR, the detail view has
+  Approve (`gh pr review --approve`, `glab mr approve`) and Squash & merge
+  (`gh pr merge --squash`, `glab mr merge --squash --yes`). Squash & merge asks
+  for a second click before it runs. A refused merge shows the CLI's own message,
+  for example a failing required check or a missing approval. Drafts have no
+  actions. The mod does not delete the source branch; the forge's own setting
+  decides that.
 - **The CI chip** on the branch row shows the checks of the current commit.
   Click it for the jobs; a job opens with the end of its log.
 - **Hide them:** the Changes toolbar's *More* button (sliders icon) has *Hide

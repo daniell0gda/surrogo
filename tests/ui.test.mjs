@@ -1740,7 +1740,7 @@ await test("a GitHub remote adds optional PRs and Issues tabs, CI status chip, a
       ghCalls.push(args);
       if (args[0] === "run") return { code: 0, stdout: JSON.stringify([{ workflowName: "CI", status: "completed", conclusion: "success", url: "https://github.com/daniell0gda/herdr-git-changes/actions/runs/1" }]), stderr: "" };
       if (args[0] === "pr" && args[1] === "list") return { code: 0, stdout: JSON.stringify([{ number: 3, title: "Multi-provider comments", state: "OPEN", isDraft: false, author: { login: "alice" }, assignees: [{ login: "bob" }], reviewRequests: [{ login: "carol" }], headRefName: "feat/providers", baseRefName: "main", statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], comments: [{ body: "nice" }], url: "https://github.com/daniell0gda/herdr-git-changes/pull/3" }]), stderr: "" };
-      if (args[0] === "pr" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ number: 3, title: "Multi-provider comments", body: "## Why\nSupport all CLIs", state: "OPEN", isDraft: false, author: { login: "alice" }, assignees: [{ login: "bob" }], reviewRequests: [{ login: "carol" }], reviews: [{ author: { login: "dave" }, state: "APPROVED" }], labels: [{ name: "feat" }], headRefName: "feat/providers", baseRefName: "main", statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], comments: [{ author: { login: "bob" }, body: "LGTM", createdAt: "2026-01-01T10:00:00Z" }], files: [{ path: "mods/git-changes/comments.js", additions: 40, deletions: 5 }], url: "https://github.com/daniell0gda/herdr-git-changes/pull/3" }), stderr: "" };
+      if (args[0] === "pr" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ number: 3, title: "Multi-provider comments", body: "## Why\nSupport all CLIs", state: "OPEN", isDraft: false, author: { login: "alice" }, assignees: [{ login: "bob" }], reviewRequests: [{ login: "carol" }], reviews: [{ author: { login: "dave" }, state: "APPROVED" }], labels: [{ name: "feat" }], headRefName: "feat/providers", headRefOid: "9f1c2ab7e0d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8", baseRefName: "main", statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], comments: [{ author: { login: "bob" }, body: "LGTM", createdAt: "2026-01-01T10:00:00Z" }], files: [{ path: "mods/git-changes/comments.js", additions: 40, deletions: 5 }], url: "https://github.com/daniell0gda/herdr-git-changes/pull/3" }), stderr: "" };
       if (args[0] === "api" && args[1]?.includes("/check-runs")) return { code: 0, stdout: JSON.stringify({ check_runs: [{ id: 55, name: "CI / test", status: "completed", conclusion: "success", html_url: "https://github.com/daniell0gda/herdr-git-changes/actions/runs/1/job/55" }] }), stderr: "" };
       if (args[0] === "api") return { code: 0, stdout: JSON.stringify([{ user: { login: "carol" }, body: "Great idea", path: "mods/git-changes/comments.js", line: 12, created_at: "2026-01-01T11:00:00Z" }]), stderr: "" };
       if (args[0] === "issue" && args[1] === "list") return { code: 0, stdout: JSON.stringify([{ number: 5, title: "Add forge tabs", state: "OPEN", author: { login: "alice" }, assignees: [{ login: "alice" }], labels: [{ name: "enhancement" }], comments: [], url: "https://github.com/daniell0gda/herdr-git-changes/issues/5" }]), stderr: "" };
@@ -1760,13 +1760,40 @@ await test("a GitHub remote adds optional PRs and Issues tabs, CI status chip, a
     await settle();
     const prTree = p.render(cx);
     assert.ok(texts(prTree).includes("Multi-provider comments"), "PR list renders lazily on tab click");
-    byId(prTree, "forge-review-3").handlers.click({}, cx);
+
+    // The reviewer filter asks gh for the PRs where the signed-in user is a reviewer, and lists them.
+    assert.ok(byId(prTree, "forge-reviewer-filter"), "the PR tab offers a Reviewing me filter");
+    byId(prTree, "forge-reviewer-filter").handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a[0] === "pr" && a[1] === "list" && a.includes("review-requested:@me")), "the filter queries the PRs where the user is a reviewer");
+    const reviewerTree = p.render(cx);
+    assert.ok(texts(reviewerTree).includes("Multi-provider comments"), "the filtered list renders");
+    byId(reviewerTree, "forge-review-3").handlers.click({}, cx);
     await settle();
 
     H.currentProps = { role: "forge", space: "sp1" };
     const fv = new ForgeView(); fv.init(cx); await settle();
     const detailText = texts(fv.render(cx)).join("\n");
     assert.ok(detailText.includes("#3 Multi-provider comments") && detailText.includes("@bob") && detailText.includes("@dave (approved)") && detailText.includes("mods/git-changes/comments.js:12"), detailText);
+
+    // Approve runs gh pr review --approve on the open PR, then reports the result.
+    const actionId = (tree, suffix) => walk(tree).find((n) => typeof n.id === "string" && n.id.endsWith(suffix))?.id;
+    const approveId = actionId(fv.render(cx), "-approve");
+    assert.ok(approveId, "an open PR offers an Approve button");
+    walk(fv.render(cx)).find((n) => n.id === approveId).handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a.join(" ") === "pr review 3 --approve"), "Approve runs gh pr review 3 --approve");
+    assert.ok(H.notes.some((n) => n.title === "Approved" && n.level === "success"), "a successful approve is reported");
+
+    // Squash merge needs a second click: the first only asks for confirmation.
+    const idOf = (tree, id) => walk(tree).find((n) => n.id === id);
+    idOf(fv.render(cx), actionId(fv.render(cx), "-merge")).handlers.click({}, cx);
+    await settle();
+    assert.ok(!ghCalls.some((a) => a[0] === "pr" && a[1] === "merge"), "the first click on Squash & merge does not merge");
+    idOf(fv.render(cx), actionId(fv.render(cx), "-merge-confirm")).handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a.join(" ") === "pr merge 3 --squash --match-head-commit 9f1c2ab7e0d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8"), "the confirmed click merges only the head commit that was shown");
+    assert.ok(H.notes.some((n) => n.title === "Squash merged" && n.level === "success"), "a successful squash merge is reported");
 
     p.toggleForgeTabs(cx);
     assert.ok(!byId(p.render(cx), "tab-reviews"), "users can hide forge tabs if they want pure git");

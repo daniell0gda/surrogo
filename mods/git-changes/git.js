@@ -439,7 +439,24 @@ export const checkoutArgs = (name) => [["switch", name]];
 export const checkoutRemoteArgs = (remote) => [["switch", "--track", remote]];
 export const detachArgs = (hash) => [["switch", "--detach", hash]];
 export const revertArgs = (hash) => [["revert", "--no-edit", hash]];
-export const BRANCHES = ["for-each-ref", "--sort=-committerdate", "--count=30", "--format=%(refname:short)", "refs/heads"];
+export const BRANCHES = ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%1f%(upstream:remotename)%1f%(upstream:remoteref)", "refs/heads"];
+export const parseBranches = (out) => out.split("\n").filter(Boolean).map((line) => {
+  const [name, remote = "", ref = ""] = line.split("\x1f");
+  return { name, remote, ref };
+});
+
+// What the branch menu's right-click runs. The selected branch is never the checked-out one for these.
+export const rebaseArgs = (onto) => [["rebase", onto]];
+export const checkoutRebaseArgs = (name, onto) => [["switch", name], ["rebase", onto]];
+export const mergeArgs = (name) => [["merge", "--no-edit", name]];
+export const deleteBranchArgs = (name) => [["branch", "-d", name]];
+// A new branch starting at `from`, switched to when `checkout` is set.
+export const newBranchArgs = (name, from, checkout) => [checkout ? ["switch", "-c", name, from] : ["branch", name, from]];
+// Fast-forwards a branch that is not checked out from its upstream, without switching to it.
+export function updateBranchArgs(b) {
+  if (!b.remote || !b.ref) return { error: `${b.name} has no upstream to update from` };
+  return { cmds: [["fetch", b.remote, `${b.ref}:refs/heads/${b.name}`]] };
+}
 
 // Git's own words, without its hints.
 export function gitError(result) {

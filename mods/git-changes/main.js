@@ -10,8 +10,9 @@ import { DiffView } from "./diff.js";
 import { ForgeView } from "./forge-view.js";
 import { CommitPreview } from "./commit-preview.js";
 import { DiffHelp } from "./diff-help.js";
+import { NewBranch } from "./new-branch.js";
 
-const PARTS = { menu: Menu, diff: DiffView, forge: ForgeView, commit: CommitPreview, help: DiffHelp };
+const PARTS = { menu: Menu, diff: DiffView, forge: ForgeView, commit: CommitPreview, help: DiffHelp, "branch-new": NewBranch };
 
 export default class GitChanges extends View {
   init(_props, cx) {

@@ -13,9 +13,11 @@ import { BOX } from "./rows.js";
 export const icon = (name) => `mods/git-changes/icons/${name}.svg`;
 export const SEARCH_ROW = 36, MENU_MAX = 480;
 /** `search` adds the filter box row on top and caps a long list, which then scrolls. */
+const listHeight = (items) => items.reduce((h, it) => h + (it.separator ? 9 : 28), 10);
+// An item's `sub` (its right-click menu) opens in the same popup, with a back row on top, so the popup fits the tallest of them.
 export const menuHeight = (items, search = false) => {
-  const height = items.reduce((h, it) => h + (it.separator ? 9 : 28), 10);
-  return search ? Math.min(MENU_MAX, height + SEARCH_ROW) : height;
+  const height = Math.max(listHeight(items) + (search ? SEARCH_ROW : 0), ...items.map((it) => (it.sub ? listHeight(it.sub) + 37 : 0)));
+  return search ? Math.min(MENU_MAX, height) : height;
 };
 
 /** `state` "all" shows a tick, "some" a dash, anything else an empty box. */
@@ -48,9 +50,29 @@ export class Menu {
     return this.query ? all.filter((i) => this.items[i].filterable && this.items[i].label.toLowerCase().includes(this.query)) : all;
   }
 
+  /** Right-click: swap the list for the item's own menu, headed by a way back. */
+  openSub(i, cx) {
+    const it = this.items[i];
+    if (!it?.sub || this.top) return;
+    this.top = { items: this.items, at: i };
+    this.items = [{ label: it.label, icon: "chevron-right", back: true }, { separator: true }, ...it.sub];
+    this.at = -1; this.confirming = -1; this.query = "";
+    this.handle.focus(); cx.notify();
+  }
+
+  back(cx) {
+    if (!this.top) return false;
+    this.items = this.top.items; this.at = this.top.at; this.top = null; this.confirming = -1;
+    this.query = this.box ? this.box.value().trim().toLowerCase() : "";
+    if (this.box) this.box.focus(); else this.handle.focus();
+    cx.notify();
+    return true;
+  }
+
   choose(i, cx) {
     const it = this.items[i], { overlay, owner } = props();
     if (!it || it.separator || it.disabled) return;
+    if (it.back) { this.back(cx); return; }
     if (it.copy !== undefined) {
       cx.write_to_clipboard(it.copy);
       notify({ title: "Copied", body: it.copy, level: "success", timeout: 2000 });
@@ -71,13 +93,15 @@ export class Menu {
   }
 
   render() {
-    const t = theme(), searching = Boolean(this.box);
+    const t = theme(), searching = Boolean(this.box) && !this.top;
     return v_flex().id("git-changes-menu").track_focus(this.handle).w_full().min_h(0).when(searching, (e) => e.h_full()).p(5).bg(t.popover).text_size(12.5)
       .on_key_down((e, cx) => {
         if (e.key === "down") this.move(1);
         else if (e.key === "up") this.move(-1);
         else if ((e.key === "enter" || e.key === "space") && !searching) this.choose(this.at, cx);
-        else if (e.key === "escape") closeOverlay(props().overlay);
+        else if (e.key === "right" && !searching && this.items[this.at]?.sub) this.openSub(this.at, cx);
+        else if (e.key === "left" && this.back(cx)) { /* back to the list */ }
+        else if (e.key === "escape") { if (!this.back(cx)) closeOverlay(props().overlay); }
         else return;
         cx.stop_propagation();
         cx.notify();
@@ -94,6 +118,7 @@ export class Menu {
           .when(!it.disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
           .when(i === this.at || confirm, (el) => el.bg(confirm ? t.ansi1 + "22" : t.selected))
           .on_click((_e, cx) => this.choose(i, cx))
+          .when(Boolean(it.sub), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openSub(i, cx); }))
           .child(it.check !== undefined
             ? div().w(14).flex_none().text_color(t.accent).child(it.check ? "✓" : "")
             : svg(icon(it.icon ?? "commit")).size(14).flex_none().text_color(iconColor))

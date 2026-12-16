@@ -1281,7 +1281,7 @@ export class Panel {
             : !linkedReviews.length ? null
               : linkedReviews.slice(0, 3).map((pr, pi) => {
                 const isOpen = ["open", "opened"].includes(String(pr.state).toLowerCase());
-                const status = isOpen ? (pr.draft ? "draft" : "otwarty") : String(pr.state || "closed").toLowerCase();
+                const status = isOpen ? (pr.draft ? "draft" : "open") : String(pr.state || "closed").toLowerCase();
                 const label = `${this.forge?.singular ?? "PR"} #${pr.number} · ${status}`;
                 const color = t.ansi3 ?? t.accent;
                 return div().id(`forge-issue-${it.number}-pr-${pi}`).px(5).py(1).rounded(4).bg(isOpen ? color + "22" : t.background)

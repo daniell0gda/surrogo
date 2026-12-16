@@ -303,6 +303,50 @@ test("Checkout a branch, a remote branch (tracking) and a commit", () => {
   assert.equal(status(r).branch.detached, true);
 });
 
+test("Branch actions: merge, rebase either way, update without checkout, delete", () => {
+  const r = repo("branch-actions", { remote: true });
+  commit(r, "one"); run(r, ["push", "-q", "-u", "origin", "main"]);
+  run(r, ["branch", "feat"]); run(r, ["switch", "-q", "feat"]); commit(r, "feat-1");
+  run(r, ["switch", "-q", "main"]); commit(r, "main-2");
+  // Rebase the current branch onto the selected one, and check out + rebase.
+  runAll(r, G.checkoutRebaseArgs("feat", "main"));
+  assert.equal(status(r).branch.head, "feat");
+  assert.equal(run(r, ["rev-list", "--count", "main..feat"]).trim(), "1");
+  runAll(r, G.rebaseArgs("main"));
+  // Merge the selected branch into the current one.
+  runAll(r, G.checkoutArgs("main"));
+  runAll(r, G.mergeArgs("feat"));
+  assert.ok(existsSync(join(r, "feat-1.txt")));
+  // A branch that isn't checked out is brought up to date from its upstream.
+  run(r, ["push", "-q", "origin", "main"]);
+  run(r, ["branch", "stale", "main~1"]); run(r, ["push", "-q", "-u", "origin", "stale"]);
+  const other = join(base, "branch-actions-other");
+  execFileSync("git", ["clone", "-q", join(base, "branch-actions.git"), other], { env });
+  run(other, ["switch", "-q", "stale"]); commit(other, "stale-2"); run(other, ["push", "-q"]);
+  runAll(r, G.fetchArgs());
+  const list = G.parseBranches(run(r, [...G.READ, ...G.BRANCHES]));
+  const stale = list.find((b) => b.name === "stale");
+  assert.equal(stale.remote, "origin");
+  assert.equal(list.find((b) => b.name === "feat").remote, "");
+  assert.ok(G.updateBranchArgs(list.find((b) => b.name === "feat")).error);
+  runAll(r, G.updateBranchArgs(stale).cmds);
+  assert.equal(run(r, ["rev-parse", "stale"]).trim(), run(r, ["rev-parse", "origin/stale"]).trim());
+  runAll(r, G.deleteBranchArgs("feat"));
+  assert.ok(!run(r, ["branch", "--list", "feat"]).trim());
+});
+
+test("New branch from another branch, with or without checking it out", () => {
+  const r = repo("new-branch");
+  commit(r, "one"); run(r, ["branch", "base"]); run(r, ["switch", "-q", "base"]); commit(r, "base-2"); run(r, ["switch", "-q", "main"]);
+  runAll(r, G.newBranchArgs("topic", "base", false));
+  assert.equal(status(r).branch.head, "main", "stays where it was");
+  assert.equal(run(r, ["rev-parse", "topic"]).trim(), run(r, ["rev-parse", "base"]).trim(), "starts at the chosen branch");
+  runAll(r, G.newBranchArgs("topic2", "base", true));
+  assert.equal(status(r).branch.head, "topic2");
+  assert.ok(existsSync(join(r, "base-2.txt")), "checked out on top of the chosen branch");
+  assert.throws(() => runAll(r, G.newBranchArgs("topic", "base", false)), "an existing name is refused");
+});
+
 // --- history -------------------------------------------------------------------
 
 test("History: lanes for a merge and an open branch, labels, the dashed row", () => {

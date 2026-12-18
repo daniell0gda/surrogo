@@ -418,7 +418,7 @@ export function pushArgs(branch, remotes, { force } = {}) {
 
 export function pullArgs(branch, { rebase } = {}) {
   if (!branch.upstream) return { error: "This branch has no upstream to pull from" };
-  return { cmds: [["pull", rebase ? "--rebase" : "--ff-only"]] };
+  return { cmds: [["pull", ...(rebase ? ["--rebase", "--autostash"] : ["--ff-only"])]] };
 }
 
 // The main remote button, as Zed picks it: pull when behind, push when ahead, publish a new branch, else fetch.
@@ -446,8 +446,8 @@ export const parseBranches = (out) => out.split("\n").filter(Boolean).map((line)
 });
 
 // What the branch menu's right-click runs. The selected branch is never the checked-out one for these.
-export const rebaseArgs = (onto) => [["rebase", onto]];
-export const checkoutRebaseArgs = (name, onto) => [["switch", name], ["rebase", onto]];
+export const rebaseArgs = (onto) => [["rebase", "--autostash", onto]];
+export const checkoutRebaseArgs = (name, onto) => [["switch", name], ["rebase", "--autostash", onto]];
 export const mergeArgs = (name) => [["merge", "--no-edit", name]];
 export const deleteBranchArgs = (name) => [["branch", "-d", name]];
 // A new branch starting at `from`, switched to when `checkout` is set.

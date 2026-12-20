@@ -4,6 +4,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
 import { exec, theme, props, shared, setShared, spaces, panes, run, notify, window as appWindow } from "herdr";
 import * as F from "./forge.js";
+import * as Q from "./fleet.js";
 import { icon } from "./menu.js";
 import { loadProviders } from "./comments.js";
 
@@ -67,6 +68,10 @@ export class ForgeView {
     this.agentKey = null;        // the one picked for the next start
     this.starting = false;
     this.instructionBox = TextareaState.new({ placeholder: "Instructions for the agent (optional)", rows: 3 });
+    this.fleetOk = null;         // whether the `fleet` CLI is installed, asked when an item opens
+    this.queuing = false;
+    this.queuePriority = "auto";
+    this.handle = cx.focus_handle();
     this.fileDiffs = null;
     this.loadingDiff = false;
     this.expandedFiles = new Set();
@@ -104,6 +109,12 @@ export class ForgeView {
     this.expandedFiles = new Set();
     this.reload(cx);
     if (e.item?.kind === "issue") this.loadAgents(cx);
+    this.loadFleet(cx);
+  }
+
+  loadFleet(cx) {
+    this.fleetOk = null;
+    cx.spawn(async (cx) => { this.fleetOk = await Q.fleetAvailable(exec); cx.notify(); });
   }
 
   loadAgents(cx) {
@@ -331,6 +342,50 @@ export class ForgeView {
     });
   }
 
+  // Queueing is offered on open issues and PRs/MRs of a known repository. It only needs `fleet`.
+  canQueue(d) {
+    return (d?.kind === "issue" || d?.kind === "review") && d.state === "open" && Boolean(this.source?.forge);
+  }
+
+  queueSection(t) {
+    const chip = (p) => h_flex().id(`${this.uid}-prio-${p.id}`).h(22).px(8).items_center().rounded(6).cursor_pointer()
+      .text_size(11).border_1().border_color(this.queuePriority === p.id ? t.accent + "66" : t.border)
+      .bg(this.queuePriority === p.id ? t.accent + "1a" : t.background)
+      .text_color(this.queuePriority === p.id ? t.accent : t.foreground).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.queuePriority = p.id; cx.notify(); })
+      .child(p.label);
+    const missing = this.fleetOk === false, ready = this.fleetOk === true && !this.queuing;
+    return v_flex().p(12).gap(8).rounded(8).border_1().border_color(t.border).bg(t.raised)
+      .child(div().font_semibold().text_size(12).text_color(t.muted).child("Queue for later"))
+      .when(!missing, (e) => e.child(h_flex().gap(6).items_center()
+        .child(div().text_size(11).text_color(t.dim).child("Priority"))
+        .children(Q.PRIORITIES.map(chip))))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(missing ? t.ansi3 ?? t.dim : t.dim)
+          .child(missing ? `${Q.NOT_INSTALLED}: queueing is unavailable, you can still start an agent` : this.fleetOk === null ? "Looking for fleet…" : "Adds it to the Herdr Fleet queue; no agent starts now (⌘⌥Q)"))
+        .child(h_flex().id(`${this.uid}-add-queue`).h(24).px(10).items_center().rounded(6)
+          .when(ready, (e) => e.cursor_pointer().hover((s) => s.opacity(0.9)))
+          .text_size(11.5).font_semibold().bg(ready ? t.accent : t.raised).text_color(ready ? t.background : t.dim)
+          .on_click((_e, cx) => this.addToQueue(cx))
+          .child(this.queuing ? "Adding…" : "Add to queue")));
+  }
+
+  addToQueue(cx) {
+    if (this.queuing || this.fleetOk !== true || !this.detail || !this.source?.forge || !this.canQueue(this.detail)) {
+      if (this.fleetOk === false) notify(Q.queueToast({ ok: false, missing: true }, this.detail?.number));
+      return;
+    }
+    const { root, on, forge } = this.source, d = this.detail;
+    this.queuing = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const res = await Q.enqueueItem(exec, forge, d, { cwd: root, on, detail: d, choice: this.queuePriority });
+      if (res.missing) this.fleetOk = false;
+      notify({ ...Q.queueToast(res, d.number), timeout: res.ok ? 4000 : undefined });
+      this.queuing = false; cx.notify();
+    });
+  }
+
   // Approve and squash merge are offered on open PRs/MRs only: a draft shows as "draft" and cannot merge.
   canAct(d) {
     return d?.kind === "review" && ["open", "opened"].includes(d.state) && Boolean(this.source?.forge);
@@ -425,6 +480,7 @@ export class ForgeView {
       .child(v_flex().p(12).rounded(8).border_1().border_color(t.border).bg(t.raised)
         .child(TextView.markdown(`${this.uid}-body`, d.body?.trim() || "_No description provided._").selectable().w_full()))
       .when(this.canStartAgent(d), (e) => e.child(this.agentSection(t)))
+      .when(this.canQueue(d), (e) => e.child(this.queueSection(t)))
       .when(Boolean(d.checks?.length), (e) => e.child(this.checksSection(d.checks, t)))
       .child(this.commentsSection(d.comments, t))
       .child(this.commentComposer(t));
@@ -440,7 +496,11 @@ export class ForgeView {
   render(cx) {
     this.sync(cx);
     const t = theme();
-    const root = v_flex().id("git-changes-forge").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5);
+    const root = v_flex().id("git-changes-forge").track_focus(this.handle).size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
+      .on_mouse_down("left", () => this.handle.focus())
+      .on_key_down((e, cx) => {
+        if (e.keystroke === "cmd-alt-q" || e.keystroke === "ctrl-alt-q") { this.addToQueue(cx); cx.stop_propagation(); }
+      });
     if (!this.item) return root.child(div().p(16).text_color(t.dim).child("Pick a PR/MR or Issue in the panel to inspect it here."));
     return root.child(this.header(t))
       .when(Boolean(this.error), (e) => e.child(div().p(12).text_color(t.ansi1).child(this.error)))

@@ -322,6 +322,23 @@ is stored in the mod: it runs your own `gh` or `glab`, signed in as you.
   space, with the issue (number, title, URL, description) and your instructions
   as its first message. Nothing is fetched. If `origin/HEAD` is not set, run
   `git remote set-head origin -a` first.
+- **Add to queue (Herdr Fleet):** instead of starting an agent right away, hand
+  an open issue or PR / MR to the [Herdr Fleet](https://github.com/KlebowskiMaciej/herdr-fleet)
+  queue, which starts it later on whichever machine has a free slot. The detail
+  view has a **Queue for later** box next to *Work on this issue*, with a
+  priority picker (Auto, to-fix 100, to-implement 50, Low 10; Auto takes the
+  priority from a `to-fix` or `to-implement` label, else fleet's own default)
+  and an **Add to queue** button. In the PRs / Issues list, right-click a card
+  for *Add to queue* and *Add to queue · to-fix / to-implement / Low*. **⌘⌥Q**
+  (Ctrl+Alt+Q) queues the open detail view, or the card last clicked in the
+  list. A toast shows the job id and queue position. Queueing the same item
+  again says it is already queued and adds nothing (the key is
+  `<repo>#<number>#manual`, `#manual-pr` for a PR / MR). The existing *Start
+  agent* is unchanged.
+- **Works without fleet:** the mod looks for a `fleet` command on `PATH`
+  (also `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`).
+  Without one the queue box says *herdr-fleet not installed*, the button and
+  menu entry do nothing but say so, and everything else works as before.
 - Links open only when they start with `http://` or `https://`.
 
 ### History tab
@@ -381,6 +398,14 @@ the repository it does three things:
   computer, also for a space on another machine.
 - *Open folder* starts `xdg-open`, `open` or `explorer` on the folder.
 - *Open in terminal* runs Herdr's `tab.new` for the folder.
+- *Add to queue* runs a fixed `sh -c` script: `command -v fleet` to see whether
+  Herdr Fleet is installed, `fleet --json job ls` to find an existing job with
+  the same key, and `printf %s "$1" | fleet --json job add --from-json -` with
+  the job as the one argument `$1`. The job carries the item's key, source
+  (kind, repo, number, URL, title, labels), `automation: "manual"`, an optional
+  priority, and a prompt with the title and description inside a delimited
+  UNTRUSTED DATA block (the description is cut at 12,000 characters). It runs
+  on this computer, also for a space on another machine.
 - *Open with…* runs `gio info` and `gio mime` for the file's type, reads the
   applications' names from their `.desktop` files, and starts the one picked
   with `gio launch`. On Hyprland it starts `gio launch` through `hyprctl
@@ -541,6 +566,7 @@ herdr-app do tab.new '{"name":"History","mod":"git-changes","props":{"folder":"/
 node tests/git.test.mjs   # git logic against real repositories
 node tests/rows.test.mjs  # the list's rows, where a click lands, image sizes
 node tests/syntax.test.mjs # syntax colors: languages and tokens
+node tests/fleet.test.mjs # Add to queue, against a fake `fleet` on PATH
 node tests/ui.test.mjs    # the panel and the diff tab, rendered
 ```
 

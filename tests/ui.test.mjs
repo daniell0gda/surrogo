@@ -1830,6 +1830,95 @@ await test("an open issue starts the chosen agent in a new worktree next to the 
   }
 });
 
+await test("Add to queue: a button, a menu entry and a shortcut hand an issue to fleet instead of starting an agent", async () => {
+  const qRepo = join(base, "queue-repo");
+  mkdirSync(qRepo);
+  const qgit = (...a) => execFileSync("git", a, { cwd: qRepo, env, encoding: "utf8" });
+  qgit("init", "-q", "-b", "main");
+  qgit("remote", "add", "origin", "git@github.com:org/queue-repo.git");
+  writeFileSync(join(qRepo, "a.js"), "export const x = 1;\n");
+  qgit("add", "."); qgit("commit", "-qm", "init");
+
+  const Q = await import(pathToFileURL(join(lib, "fleet.js")).href);
+  const savedExec = H.exec, savedProps = H.currentProps, savedKnown = H.knownAgents;
+  const issueJson = { number: 5, title: "Queue me", body: "Do the thing", state: "OPEN", author: { login: "alice" }, assignees: [], labels: [{ name: "to-fix" }], comments: [], url: "https://github.com/org/queue-repo/issues/5" };
+  let fleetInstalled = true, jobs = [];
+  H.exec = async (cmd, args, opts) => {
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "list") return { code: 0, stdout: JSON.stringify([issueJson]), stderr: "" };
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "view") return { code: 0, stdout: JSON.stringify(issueJson), stderr: "" };
+    if (cmd === "gh") return { code: 0, stdout: "[]", stderr: "" };
+    if (cmd === "sh" && /command -v fleet/.test(args[1])) return { code: fleetInstalled ? 0 : 1, stdout: "", stderr: "" };
+    if (cmd === "sh" && /fleet --json job ls/.test(args[1])) return { code: 0, stdout: JSON.stringify({ jobs }), stderr: "" };
+    if (cmd === "sh" && /fleet --json job add/.test(args[1])) {
+      const job = JSON.parse(args[3]);
+      jobs.push({ id: "j-" + (jobs.length + 1), position: jobs.length + 1, key: job.key, job });
+      return { code: 0, stdout: JSON.stringify({ id: jobs.at(-1).id, position: jobs.at(-1).position }), stderr: "" };
+    }
+    return savedExec(cmd, args, opts);
+  };
+  H.knownAgents = async () => [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true, agent: true }];
+  H.currentProps = { folder: qRepo };
+  H.runs = []; H.notes = []; H.overlays = [];
+  const suffix = (tree, sfx) => walk(tree).find((n) => typeof n.id === "string" && n.id.endsWith(sfx));
+  try {
+    Q.forgetFleetProbe();
+    const p = new Panel(); p.init(cx); await settle();
+    byId(p.render(cx), "tab-issues").handlers.click({}, cx);
+    await settle();
+    const card = byId(p.render(cx), "forge-issue-5");
+
+    // Right-click the card: the menu has the queue entries, and nothing opens or starts.
+    card.handlers["mouse_down:right"]({}, cx);
+    await settle();
+    const labels = H.overlays.at(-1).props.items.map((i) => i.label);
+    assert.ok(labels.includes("Add to queue") && labels.includes("Add to queue · to-fix"), labels.join(" | "));
+    chooseMenu(H.overlays.at(-1), "Add to queue · to-fix");
+    p.takePick(cx);
+    for (let i = 0; i < 20 && jobs.length === 0; i++) await settle();
+    assert.equal(jobs.length, 1, "the menu entry queued the issue");
+    assert.equal(jobs[0].key, "org/queue-repo#5#manual");
+    assert.equal(jobs[0].job.priority, 100);
+    assert.ok(jobs[0].job.prompt.includes("Do the thing"), "the description is loaded before queueing");
+    assert.ok(H.notes.some((n) => n.title === "#5 added to the queue" && n.body.includes("j-1")), JSON.stringify(H.notes));
+    assert.equal(H.runs.filter(([n, a]) => a?.argv).length, 0, "no agent was started");
+
+    // The detail view: button next to Start agent; a second click reports the job as already queued.
+    byId(p.render(cx), "forge-issue-5").handlers.click({}, cx);
+    await settle();
+    H.currentProps = { role: "forge", space: "sp1" };
+    const fv = new ForgeView(); fv.init(cx); await settle(); fv.render(cx); await settle();
+    const shown = fv.render(cx);
+    assert.ok(suffix(shown, "-start-agent") && suffix(shown, "-add-queue"), "both actions are offered");
+    H.notes = [];
+    suffix(shown, "-add-queue").handlers.click({}, cx);
+    for (let i = 0; i < 20 && H.notes.length === 0; i++) await settle();
+    assert.ok(H.notes.some((n) => n.title === "#5 is already queued" && n.level === "info"), JSON.stringify(H.notes));
+    assert.equal(jobs.length, 1, "nothing was added twice");
+
+    // The shortcut does the same as the button.
+    jobs = []; H.notes = [];
+    fv.handle = fv.handle ?? {};
+    const keyed = walk(fv.render(cx))[0];
+    keyed.handlers.key_down({ keystroke: "cmd-alt-q" }, cx);
+    for (let i = 0; i < 20 && jobs.length === 0; i++) await settle();
+    assert.equal(jobs.length, 1, "cmd-alt-q queues the open issue");
+
+    // No fleet: the button is inert, the message is clear, and Start agent is still there.
+    fleetInstalled = false; Q.forgetFleetProbe(); jobs = []; H.notes = [];
+    const fv2 = new ForgeView(); fv2.init(cx); await settle(); fv2.render(cx); await settle();
+    const text2 = texts(fv2.render(cx)).join("\n");
+    assert.ok(text2.includes("herdr-fleet not installed"), text2);
+    assert.ok(suffix(fv2.render(cx), "-start-agent"), "starting an agent keeps working");
+    suffix(fv2.render(cx), "-add-queue").handlers.click({}, cx);
+    await settle();
+    assert.equal(jobs.length, 0);
+    assert.ok(H.notes.some((n) => n.title === "herdr-fleet not installed" && n.level === "error"), JSON.stringify(H.notes));
+  } finally {
+    H.exec = savedExec; H.currentProps = savedProps; H.knownAgents = savedKnown;
+    localStorage.setItem("forgeTabs", "1"); localStorage.setItem("tab", "changes");
+  }
+});
+
 await test("switching the comment provider lets any Herdr-supported AI CLI answer diff threads", async () => {
   const { commentProviders, terminalAnswerAfter } = await import(pathToFileURL(join(lib, "comments.js")).href);
   const filtered = commentProviders([

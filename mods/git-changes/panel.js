@@ -19,6 +19,7 @@ import * as G from "./git.js";
 import * as Apps from "./apps.js";
 import * as AI from "./aimsg.js";
 import * as F from "./forge.js";
+import * as Q from "./fleet.js";
 import { icon, menuHeight, checkbox } from "./menu.js";
 import { showInTab, shownIn, shownSource, getLayout, setLayout } from "./diff.js";
 import { showForgeInTab, openExternal } from "./forge-view.js";
@@ -105,6 +106,7 @@ export class Panel {
     this.entries = []; this.stashes = []; this.remotes = []; this.last = null;
     this.forge = null; this.showForge = localStorage.getItem("forgeTabs") !== "0";
     this.forgeState = "open"; this.forgeReviewer = false; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
+    this.fleetOk = null; this.forgeCursor = null; this.queuingKey = null;
     this.ci = null; this.ciKey = null; this.ciAt = 0; this.ciLoading = false;
     this.history = new History(); this.panelWidth = 400;
     this.branch = null;
@@ -305,6 +307,7 @@ export class Panel {
   loadForgeList(cx, force = false) {
     const kind = this.tab === "issues" ? "issues" : "reviews";
     if (!this.forge || !this.root) return;
+    Q.fleetAvailable(exec).then((ok) => { if (this.fleetOk !== ok) { this.fleetOk = ok; cx.notify(); } }, () => {});
     const cacheKey = this.forgeCacheKey(kind);
     if (!force && this.forgeCache[cacheKey]) { this.forgeError = null; return; }
     this.forgeLoading = true; this.forgeError = null;
@@ -326,7 +329,38 @@ export class Panel {
     });
   }
 
+  // Adds a list entry to the Herdr Fleet queue (its description is loaded first), without opening it.
+  queueForge(item, cx, choice = "auto") {
+    if (!item || !this.root || !this.forge) return;
+    const { root, on, forge } = this, context = this.context;
+    if (this.queuingKey === `${item.kind}-${item.number}`) return;
+    this.queuingKey = `${item.kind}-${item.number}`;
+    cx.spawn(async (cx) => {
+      const res = await Q.enqueueItem(exec, forge, item, { cwd: root, on, choice });
+      if (res.missing) this.fleetOk = false;
+      notify({ ...Q.queueToast(res, item.number), timeout: res.ok ? 4000 : undefined });
+      this.queuingKey = null;
+      if (this.context === context) cx.notify();
+    });
+  }
+
+  forgeMenu(item, cx) {
+    const queueable = this.forgeState === "open";
+    const noFleet = this.fleetOk === false;
+    this.menu([
+      { label: "Open", icon: "eye", run: (cx) => this.pickForge(item, cx) },
+      { separator: true },
+      ...(queueable ? [
+        { label: noFleet ? `Add to queue (${Q.NOT_INSTALLED})` : "Add to queue", icon: "plus", disabled: noFleet, hint: "⌘⌥Q", run: (cx) => this.queueForge(item, cx) },
+        ...(noFleet ? [] : Q.PRIORITIES.filter((p) => p.value !== null).map((p) => ({ label: `Add to queue · ${p.label}`, icon: "plus", hint: String(p.value), run: (cx) => this.queueForge(item, cx, p.id) }))),
+      ] : []),
+      { separator: true },
+      ...(item.url ? [{ label: "Open in browser ↗", icon: "cloud", run: () => openExternal(item.url) }, { label: "Copy link", icon: "copy", copy: item.url }] : []),
+    ], cx);
+  }
+
   pickForge(item, cx) {
+    this.forgeCursor = item;
     const space = spaces().find((sp) => sp.active);
     if (!space || !this.root || !this.forge) return;
     showForgeInTab(space.id, item, { root: this.root, on: this.on ?? null, forge: this.forge });
@@ -1185,6 +1219,7 @@ export class Panel {
         return v_flex().id(`forge-${it.kind}-${it.number}`).px(8).py(6).gap(2).rounded(6).cursor_pointer().border_1().border_color(t.border).bg(t.raised)
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.pickForge(it, cx))
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.forgeCursor = it; this.forgeMenu(it, cx); })
           .child(h_flex().gap(6).items_center()
             .child(div().flex_none().text_size(11.5).font_semibold().text_color(it.draft ? t.dim : t.accent).child(`${prefix}${it.number}`))
             .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(it.title))
@@ -1397,6 +1432,11 @@ export class Panel {
         if (e.keystroke === "cmd-enter" || e.keystroke === "ctrl-enter") { this.commit(cx, false); cx.stop_propagation(); }
         // ⌘C on the panel (not while typing) copies the selected commit's hash.
         else if ((e.keystroke === "cmd-c" || e.keystroke === "ctrl-shift-c") && !this.typing && !this.filtering && this.shown()?.area === "commit") { this.copyHash(this.shown(), cx); cx.stop_propagation(); }
+        else if ((e.keystroke === "cmd-alt-q" || e.keystroke === "ctrl-alt-q") && (this.tab === "reviews" || this.tab === "issues") && !this.typing && !this.filtering) {
+          if (this.fleetOk === false) notify(Q.queueToast({ ok: false, missing: true }, this.forgeCursor?.number));
+          else this.queueForge(this.forgeCursor, cx);
+          cx.stop_propagation();
+        }
         else if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
         else if (e.key === "escape" && this.filtering) { this.filtering = false; this.clearFilter(cx); this.handle.focus(); cx.stop_propagation(); }
         else if (this.listTakes(e.keystroke) && this.navigate(e.keystroke, cx)) cx.stop_propagation();

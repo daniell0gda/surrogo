@@ -19,6 +19,7 @@ import * as G from "./git.js";
 import * as Apps from "./apps.js";
 import * as AI from "./aimsg.js";
 import * as F from "./forge.js";
+import * as Q from "./fleet.js";
 import { icon, menuHeight, checkbox } from "./menu.js";
 import { showInTab, shownIn, shownSource, getLayout, setLayout } from "./diff.js";
 import { showForgeInTab, openExternal } from "./forge-view.js";
@@ -144,7 +145,8 @@ export class Panel {
     this.model = null; this.press = null; this.signature = null;
     this.entries = []; this.stashes = []; this.remotes = []; this.last = null;
     this.forge = null; this.showForge = localStorage.getItem("forgeTabs") !== "0";
-    this.forgeState = "open"; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
+    this.forgeState = "open"; this.forgeReviewer = false; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
+    this.fleetOk = null; this.forgeCursor = null; this.queuingKey = null;
     this.ci = null; this.ciKey = null; this.ciAt = 0; this.ciLoading = false;
     this.history = new History(); this.panelWidth = 400;
     this.branch = null;
@@ -196,7 +198,7 @@ export class Panel {
   reset() {
     this.menuActions = {}; this.armed = null;
     this.root = null; this.branch = null; this.entries = []; this.stashes = []; this.last = null; this.history.clear();
-    this.forge = null; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
+    this.forge = null; this.forgeReviewer = false; this.forgeLabel = null; this.forgeCache = {}; this.forgeLoading = false; this.forgeError = null;
     this.ci = null; this.ciKey = null; this.ciAt = 0; this.ciLoading = false;
     this.limited = false; this.model = null; this.signature = null; this.press = null;
     this.repo = null; this.repoModel = null; this.compareBase = null; this.compareHead = null;
@@ -353,14 +355,16 @@ export class Panel {
   loadForgeList(cx, force = false) {
     const kind = this.tab === "issues" ? "issues" : "reviews";
     if (!this.forge || !this.root) return;
-    const cacheKey = `${this.root}:${kind}:${this.forgeState}`;
+    Q.fleetAvailable(exec).then((ok) => { if (this.fleetOk !== ok) { this.fleetOk = ok; cx.notify(); } }, () => {});
+    const cacheKey = this.forgeCacheKey(kind);
     if (!force && this.forgeCache[cacheKey]) { this.forgeError = null; return; }
     this.forgeLoading = true; this.forgeError = null;
     const { root, on, forge } = this, state = this.forgeState, context = this.context;
+    const reviewer = kind === "reviews" && this.forgeReviewer;
     cx.spawn(async (cx) => {
       try {
         const items = kind === "reviews"
-          ? await F.listReviews(exec, forge, state, { cwd: root, on })
+          ? await F.listReviews(exec, forge, state, { cwd: root, on }, { reviewer })
           : await F.listIssues(exec, forge, state, { cwd: root, on });
         if (this.context !== context) return;
         this.forgeCache[cacheKey] = items;
@@ -373,7 +377,38 @@ export class Panel {
     });
   }
 
+  // Adds a list entry to the Herdr Fleet queue (its description is loaded first), without opening it.
+  queueForge(item, cx, choice = "auto") {
+    if (!item || !this.root || !this.forge) return;
+    const { root, on, forge } = this, context = this.context;
+    if (this.queuingKey === `${item.kind}-${item.number}`) return;
+    this.queuingKey = `${item.kind}-${item.number}`;
+    cx.spawn(async (cx) => {
+      const res = await Q.enqueueItem(exec, forge, item, { cwd: root, on, choice });
+      if (res.missing) this.fleetOk = false;
+      notify({ ...Q.queueToast(res, item.number), timeout: res.ok ? 4000 : undefined });
+      this.queuingKey = null;
+      if (this.context === context) cx.notify();
+    });
+  }
+
+  forgeMenu(item, cx) {
+    const queueable = this.forgeState === "open";
+    const noFleet = this.fleetOk === false;
+    this.menu([
+      { label: "Open", icon: "eye", run: (cx) => this.pickForge(item, cx) },
+      { separator: true },
+      ...(queueable ? [
+        { label: noFleet ? `Add to queue (${Q.NOT_INSTALLED})` : "Add to queue", icon: "plus", disabled: noFleet, hint: "⌘⌥Q", run: (cx) => this.queueForge(item, cx) },
+        ...(noFleet ? [] : Q.PRIORITIES.filter((p) => p.value !== null).map((p) => ({ label: `Add to queue · ${p.label}`, icon: "plus", hint: String(p.value), run: (cx) => this.queueForge(item, cx, p.id) }))),
+      ] : []),
+      { separator: true },
+      ...(item.url ? [{ label: "Open in browser ↗", icon: "cloud", run: () => openExternal(item.url) }, { label: "Copy link", icon: "copy", copy: item.url }] : []),
+    ], cx);
+  }
+
   pickForge(item, cx) {
+    this.forgeCursor = item;
     const space = spaces().find((sp) => sp.active);
     if (!space || !this.root || !this.forge) return;
     showForgeInTab(space.id, item, { root: this.root, on: this.on ?? null, forge: this.forge });
@@ -1210,9 +1245,14 @@ export class Panel {
         .child(tab("issues", "Issues")));
   }
 
+  // The reviewer filter applies to PR/MR lists only, so it gets its own cache entry.
+  forgeCacheKey(kind = this.tab === "issues" ? "issues" : "reviews") {
+    const scope = kind === "reviews" && this.forgeReviewer ? "reviewer" : "all";
+    return `${this.root}:${kind}:${this.forgeState}:${scope}`;
+  }
+
   forgeRawItems() {
-    const kind = this.tab === "issues" ? "issues" : "reviews";
-    return this.forgeCache[`${this.root}:${kind}:${this.forgeState}`] ?? [];
+    return this.forgeCache[this.forgeCacheKey()] ?? [];
   }
 
   forgeItems() {
@@ -1248,6 +1288,12 @@ export class Panel {
       .child(h_flex().p(2).gap(2).rounded(7).border_1().border_color(t.border)
         .child(segment("forge-open", "Open", "open"))
         .child(segment("forge-closed", "Closed", "closed")))
+      .when(this.tab !== "issues", (e) => e.child(div().id("forge-reviewer-filter").h(22).px(7).flex().items_center().rounded(5).border_1()
+        .border_color(this.forgeReviewer ? t.accent + "66" : t.border).bg(this.forgeReviewer ? t.accent + "1a" : t.background)
+        .cursor_pointer().text_size(11).text_color(this.forgeReviewer ? t.accent : t.muted).hover((s) => s.bg(t.hover))
+        .tooltip("Show only the PRs/MRs where you are a reviewer")
+        .on_click((_e, cx) => { this.forgeReviewer = !this.forgeReviewer; this.loadForgeList(cx); cx.notify(); })
+        .child("Reviewing me")))
       .child(h_flex().id("forge-label-filter").h(22).px(7).gap(4).items_center().rounded(5).border_1()
         .border_color(this.forgeLabel ? t.accent + "66" : t.border).bg(this.forgeLabel ? t.accent + "1a" : t.background)
         .cursor_pointer().text_size(11).text_color(this.forgeLabel ? t.accent : t.muted).hover((s) => s.bg(t.hover))
@@ -1263,7 +1309,7 @@ export class Panel {
     if (this.forgeError) return div().flex_1().p(12).text_size(12).text_color(t.ansi1).child(this.forgeError);
     const items = this.forgeItems();
     if (this.forgeLoading && !items.length) return div().flex_1().p(12).text_size(12).text_color(t.dim).child(`Loading ${this.tab === "issues" ? "issues" : this.forge?.label ?? "PRs"}…`);
-    if (!items.length) return div().flex_1().p(12).text_size(12).text_color(t.dim).child(`No ${this.forgeState} ${this.tab === "issues" ? "issues" : this.forge?.label ?? "PRs"}.`);
+    if (!items.length) return div().flex_1().p(12).text_size(12).text_color(t.dim).child(`No ${this.forgeState} ${this.tab === "issues" ? "issues" : this.forge?.label ?? "PRs"}${this.forgeReviewer && this.tab !== "issues" ? " where you are a reviewer" : ""}.`);
     const prefix = this.tab === "reviews" && this.forge?.singular === "MR" ? "!" : "#";
     const ciDot = (state) => (state === "pass" ? { text: "✓", color: t.ansi2 } : state === "fail" ? { text: "✗", color: t.ansi1 } : state === "running" ? { text: "●", color: t.ansi3 ?? t.accent } : null);
     return v_flex().id(`gc-forge-list-${this.tab}`).flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(4)
@@ -1296,6 +1342,7 @@ export class Panel {
         return v_flex().id(`forge-${it.kind}-${it.number}`).px(8).py(6).gap(2).rounded(6).cursor_pointer().border_1().border_color(t.border).bg(t.raised)
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.pickForge(it, cx))
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.forgeCursor = it; this.forgeMenu(it, cx); })
           .child(h_flex().gap(6).items_center()
             .child(div().flex_none().text_size(11.5).font_semibold().text_color(it.draft ? t.dim : t.accent).child(`${prefix}${it.number}`))
             .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(it.title))
@@ -1509,6 +1556,11 @@ export class Panel {
         if (e.keystroke === "cmd-enter" || e.keystroke === "ctrl-enter") { this.commit(cx, false); cx.stop_propagation(); }
         // ⌘C on the panel (not while typing) copies the selected commit's hash.
         else if ((e.keystroke === "cmd-c" || e.keystroke === "ctrl-shift-c") && !this.typing && !this.filtering && this.shown()?.area === "commit") { this.copyHash(this.shown(), cx); cx.stop_propagation(); }
+        else if ((e.keystroke === "cmd-alt-q" || e.keystroke === "ctrl-alt-q") && (this.tab === "reviews" || this.tab === "issues") && !this.typing && !this.filtering) {
+          if (this.fleetOk === false) notify(Q.queueToast({ ok: false, missing: true }, this.forgeCursor?.number));
+          else this.queueForge(this.forgeCursor, cx);
+          cx.stop_propagation();
+        }
         else if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
         else if (e.key === "escape" && this.filtering) { this.filtering = false; this.clearFilter(cx); this.handle.focus(); cx.stop_propagation(); }
         else if (this.listTakes(e.keystroke) && this.navigate(e.keystroke, cx)) cx.stop_propagation();

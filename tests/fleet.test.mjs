@@ -162,4 +162,21 @@ await test("an unknown automation shows fleet's error in the toast", async () =>
   assert.deepEqual([toast.level, toast.title], ["error", "Could not add to the queue"]);
 });
 
+await test("real fleet jobs carry no key: a queued job with the same source and automation counts as already queued, and the position comes from the listing", async () => {
+  Q.forgetFleetProbe();
+  const queuedJob = { id: "j-4", automation: "manual", state: "queued", position: 3, source: { repo: "org/repo", number: 30, url: "u" } };
+  let added = 0;
+  const exec = async (cmd, args) => {
+    const sh = args[1];
+    if (/command -v/.test(sh)) return { code: 0, stdout: "", stderr: "" };
+    if (/job ls/.test(sh)) return { code: 0, stdout: JSON.stringify({ jobs: [queuedJob, { ...queuedJob, id: "j-2", state: "done", source: { repo: "org/repo", number: 31, url: "u2" } }] }), stderr: "" };
+    added++; return { code: 0, stdout: JSON.stringify({ id: "j-9", job: { id: "j-9", position: 0 } }), stderr: "" };
+  };
+  const same = await Q.enqueue(exec, Q.buildJob(forge, { ...issue, number: 30, url: "u" }));
+  assert.deepEqual([same.existing, same.id, same.position, added], [true, "j-4", 3, 0]);
+  const finished = await Q.enqueue(exec, Q.buildJob(forge, { ...issue, number: 31, url: "u2" }));
+  assert.deepEqual([finished.existing, added], [false, 1], "a finished job does not block queueing again");
+  assert.equal(finished.position, null);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some failed" : ""}`);

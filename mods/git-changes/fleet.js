@@ -97,15 +97,25 @@ export async function listAutomations(execFn) {
   } catch { return ["manual"]; }
 }
 
-/** The queued job with this key from `fleet --json job ls`, or null (also when the listing is unavailable). */
-async function findQueued(execFn, key) {
+const ACTIVE = ["queued", "running", "review_wait"];
+const sameJob = (j, job) => j?.key === job.key || (
+  j?.source?.repo === job.source.repo && Number(j?.source?.number) === Number(job.source.number) &&
+  j?.automation === job.automation && (!job.source.url || !j?.source?.url || j.source.url === job.source.url) &&
+  (j?.state === undefined || ACTIVE.includes(j.state)));
+
+async function listJobs(execFn) {
   try {
     const r = await run(execFn, "fleet --json job ls");
-    if (r.code !== 0) return null;
+    if (r.code !== 0) return [];
     const jobs = JSON.parse(r.stdout);
-    const found = (Array.isArray(jobs) ? jobs : jobs?.jobs ?? []).find((j) => j?.key === key);
-    return found ? parseJob(JSON.stringify(found)) : null;
-  } catch { return null; }
+    return Array.isArray(jobs) ? jobs : jobs?.jobs ?? [];
+  } catch { return []; }
+}
+
+/** The job already in the queue for this item (matched by key, or by source and automation), or null. */
+async function findQueued(execFn, job) {
+  const found = (await listJobs(execFn)).find((j) => sameJob(j, job));
+  return found ? parseJob(JSON.stringify(found)) : null;
 }
 
 /**
@@ -116,7 +126,7 @@ export async function enqueue(execFn, job) {
   let r;
   try {
     if (!(await fleetAvailable(execFn))) return { ok: false, missing: true, message: NOT_INSTALLED };
-    const known = await findQueued(execFn, job.key);
+    const known = await findQueued(execFn, job);
     if (known) return { ok: true, ...known, existing: true };
     r = await run(execFn, 'printf %s "$1" | fleet --json job add --from-json -', [JSON.stringify(job)]);
   } catch (e) {
@@ -124,7 +134,10 @@ export async function enqueue(execFn, job) {
   }
   if (r.code === 127) { forgetFleetProbe(); return { ok: false, missing: true, message: NOT_INSTALLED }; }
   if (r.code !== 0) return { ok: false, message: String(r.stderr || r.stdout || `fleet exited ${r.code}`).trim().split("\n").slice(-2).join(" ") };
-  return { ok: true, ...parseJob(r.stdout) };
+  const added = parseJob(r.stdout);
+  // `job add` may answer position 0 (not placed yet); the listing has the real place.
+  if (added.id && !added.position) added.position = parseJob(JSON.stringify((await listJobs(execFn)).find((j) => String(j.id) === added.id) ?? {})).position || null;
+  return { ok: true, ...added };
 }
 
 /** The toast for a result of `enqueue`, for item `#number`. */

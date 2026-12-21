@@ -328,12 +328,18 @@ is stored in the mod: it runs your own `gh` or `glab`, signed in as you.
   view has a **Queue for later** box next to *Work on this issue*, with a
   priority picker (Auto, to-fix 100, to-implement 50, Low 10; Auto takes the
   priority from a `to-fix` or `to-implement` label, else fleet's own default)
+  and, when fleet has automations (`fleet --json automation ls`), an
+  **Automation** picker (`manual` by default). The chosen automation is sent as
+  the job's `automation`, so the job inherits its priority, allowed pools and
+  prompt prefix; fleet applies the prefix when the job starts, the mod adds
+  nothing. With an automation, Auto leaves the priority to it and a picked
+  priority overrides it. An unknown automation shows fleet's error.
   and an **Add to queue** button. In the PRs / Issues list, right-click a card
   for *Add to queue* and *Add to queue · to-fix / to-implement / Low*. **⌘⌥Q**
   (Ctrl+Alt+Q) queues the open detail view, or the card last clicked in the
   list. A toast shows the job id and queue position. Queueing the same item
   again says it is already queued and adds nothing (the key is
-  `<repo>#<number>#manual`, `#manual-pr` for a PR / MR). The existing *Start
+  `<repo>#<number>#<automation>`, with `-pr` added for a PR / MR). The existing *Start
   agent* is unchanged.
 - **Works without fleet:** the mod looks for a `fleet` command on `PATH`
   (also `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`).
@@ -399,10 +405,10 @@ the repository it does three things:
 - *Open folder* starts `xdg-open`, `open` or `explorer` on the folder.
 - *Open in terminal* runs Herdr's `tab.new` for the folder.
 - *Add to queue* runs a fixed `sh -c` script: `command -v fleet` to see whether
-  Herdr Fleet is installed, `fleet --json job ls` to find an existing job with
+  Herdr Fleet is installed, `fleet --json automation ls` for the picker, `fleet --json job ls` to find an existing job with
   the same key, and `printf %s "$1" | fleet --json job add --from-json -` with
   the job as the one argument `$1`. The job carries the item's key, source
-  (kind, repo, number, URL, title, labels), `automation: "manual"`, an optional
+  (kind, repo, number, URL, title, labels), the `automation`, an optional
   priority, and a prompt with the title and description inside a delimited
   UNTRUSTED DATA block (the description is cut at 12,000 characters). It runs
   on this computer, also for a space on another machine.

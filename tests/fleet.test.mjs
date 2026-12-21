@@ -23,10 +23,15 @@ S = os.environ["FAKE_STATE"]
 st = json.load(open(S)) if os.path.exists(S) else {"jobs": []}
 a = sys.argv[1:]
 if os.environ.get("FAKE_FAIL"): print("queue is locked", file=sys.stderr); sys.exit(1)
+AUTOS = ["nightly", "triage"]
+if a[:3] == ["--json", "automation", "ls"]:
+    print(json.dumps({"automations": [{"id": i, "priority": 70} for i in AUTOS]})); sys.exit(0)
 if a[:3] == ["--json", "job", "ls"]:
     print(json.dumps({"jobs": st["jobs"]})); sys.exit(0)
 if a[:4] == ["--json", "job", "add", "--from-json"] and a[4] == "-":
     job = json.load(sys.stdin)
+    if job["automation"] not in AUTOS + ["manual"]:
+        print("unknown automation \\u0060%s\\u0060 (see fleet automation ls)" % job["automation"], file=sys.stderr); sys.exit(1)
     n = len(st["jobs"]) + 1
     st["jobs"].append({"id": "j-%d" % n, "position": n, "key": job["key"], "job": job})
     json.dump(st, open(S, "w"))
@@ -128,6 +133,33 @@ await test("enqueueItem loads the description of a list entry before queueing it
   const job = JSON.parse(readFileSync(state, "utf8")).jobs.find((j) => j.key === "org/repo#9#manual").job;
   assert.equal(job.priority, 50, "auto takes to-implement from the labels");
   assert.ok(job.prompt.includes("Full body"));
+});
+
+await test("automations come from fleet, manual first; the chosen one goes into the job and its priority is inherited", async () => {
+  Q.forgetFleetProbe();
+  const exec = mkExec(true);
+  assert.deepEqual(await Q.listAutomations(exec), ["manual", "nightly", "triage"]);
+  assert.deepEqual(await Q.listAutomations(mkExec(false)), ["manual"], "no fleet: only manual");
+  const job = Q.buildJob(forge, { ...issue, number: 20 }, { automation: "nightly" });
+  assert.equal(job.automation, "nightly");
+  assert.equal(job.key, "org/repo#20#nightly");
+  assert.ok(!("priority" in job));
+  const res = await Q.enqueueItem(exec, forge, { kind: "issue", number: 21, title: "T", labels: ["to-fix"] }, { detail: { ...issue, number: 21 }, automation: "triage" });
+  assert.equal(res.ok, true, res.message);
+  const sent = JSON.parse(readFileSync(state, "utf8")).jobs.find((j) => j.key === "org/repo#21#triage").job;
+  assert.equal(sent.automation, "triage");
+  assert.ok(!("priority" in sent), "auto priority leaves the automation's own");
+  const over = await Q.enqueueItem(exec, forge, { kind: "issue", number: 22, title: "T", labels: [] }, { detail: { ...issue, number: 22 }, automation: "triage", choice: "to-fix" });
+  assert.equal(JSON.parse(readFileSync(state, "utf8")).jobs.find((j) => j.key === "org/repo#22#triage").job.priority, 100, "an explicit priority overrides");
+});
+
+await test("an unknown automation shows fleet's error in the toast", async () => {
+  Q.forgetFleetProbe();
+  const res = await Q.enqueueItem(mkExec(true), forge, { kind: "issue", number: 23, title: "T", labels: [] }, { detail: { ...issue, number: 23 }, automation: "ghost" });
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes("unknown automation `ghost`"), res.message);
+  const toast = Q.queueToast(res, 23);
+  assert.deepEqual([toast.level, toast.title], ["error", "Could not add to the queue"]);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some failed" : ""}`);

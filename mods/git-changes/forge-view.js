@@ -71,6 +71,8 @@ export class ForgeView {
     this.fleetOk = null;         // whether the `fleet` CLI is installed, asked when an item opens
     this.queuing = false;
     this.queuePriority = "auto";
+    this.automations = ["manual"];
+    this.automation = "manual";
     this.handle = cx.focus_handle();
     this.fileDiffs = null;
     this.loadingDiff = false;
@@ -114,7 +116,14 @@ export class ForgeView {
 
   loadFleet(cx) {
     this.fleetOk = null;
-    cx.spawn(async (cx) => { this.fleetOk = await Q.fleetAvailable(exec); cx.notify(); });
+    cx.spawn(async (cx) => {
+      this.fleetOk = await Q.fleetAvailable(exec);
+      if (this.fleetOk) {
+        this.automations = await Q.listAutomations(exec);
+        if (!this.automations.includes(this.automation)) this.automation = "manual";
+      }
+      cx.notify();
+    });
   }
 
   loadAgents(cx) {
@@ -354,11 +363,20 @@ export class ForgeView {
       .text_color(this.queuePriority === p.id ? t.accent : t.foreground).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.queuePriority = p.id; cx.notify(); })
       .child(p.label);
+    const autoChip = (id) => h_flex().id(`${this.uid}-auto-${id}`).h(22).px(8).items_center().rounded(6).cursor_pointer()
+      .text_size(11).border_1().border_color(this.automation === id ? t.accent + "66" : t.border)
+      .bg(this.automation === id ? t.accent + "1a" : t.background)
+      .text_color(this.automation === id ? t.accent : t.foreground).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.automation = id; cx.notify(); })
+      .child(id);
     const missing = this.fleetOk === false, ready = this.fleetOk === true && !this.queuing;
     return v_flex().p(12).gap(8).rounded(8).border_1().border_color(t.border).bg(t.raised)
       .child(div().font_semibold().text_size(12).text_color(t.muted).child("Queue for later"))
+      .when(!missing && this.automations.length > 1, (e) => e.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(div().text_size(11).text_color(t.dim).child("Automation"))
+        .children(this.automations.map(autoChip))))
       .when(!missing, (e) => e.child(h_flex().gap(6).items_center()
-        .child(div().text_size(11).text_color(t.dim).child("Priority"))
+        .child(div().text_size(11).text_color(t.dim).child(this.automation === "manual" ? "Priority" : "Priority (overrides the automation's)"))
         .children(Q.PRIORITIES.map(chip))))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(missing ? t.ansi3 ?? t.dim : t.dim)
@@ -379,7 +397,7 @@ export class ForgeView {
     this.queuing = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      const res = await Q.enqueueItem(exec, forge, d, { cwd: root, on, detail: d, choice: this.queuePriority });
+      const res = await Q.enqueueItem(exec, forge, d, { cwd: root, on, detail: d, choice: this.queuePriority, automation: this.automation });
       if (res.missing) this.fleetOk = false;
       notify({ ...Q.queueToast(res, d.number), timeout: res.ok ? 4000 : undefined });
       this.queuing = false; cx.notify();

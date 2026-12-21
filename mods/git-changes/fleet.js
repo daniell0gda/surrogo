@@ -26,7 +26,7 @@ export function priorityValue(choice, labels = []) {
 }
 
 /** The queue key of an item: `<repo>#<number>#manual` (`#manual-pr` for a PR/MR, whose number may equal an issue's). */
-export const queueKey = (repo, item) => `${repo}#${item.number}#${item.kind === "review" ? "manual-pr" : "manual"}`;
+export const queueKey = (repo, item, automation = "manual") => `${repo}#${item.number}#${automation}${item.kind === "review" ? "-pr" : ""}`;
 
 // Text from the forge is data. The block markers cannot be forged from inside it.
 const neutralize = (s) => String(s ?? "").replace(/<<<|>>>/g, (m) => (m === "<<<" ? "<‹<" : ">›>"));
@@ -52,11 +52,11 @@ export function renderQueuePrompt(item, repo = "") {
 }
 
 /** The JSON for `fleet job add --from-json -`. `priority` is an integer, or null to let fleet choose. */
-export function buildJob(forge, item, { priority = null } = {}) {
+export function buildJob(forge, item, { priority = null, automation = "manual" } = {}) {
   const job = {
-    key: queueKey(forge.repo, item),
+    key: queueKey(forge.repo, item, automation),
     source: { kind: forge.kind, repo: forge.repo, number: item.number, url: item.url ?? "", title: String(item.title ?? ""), labels: item.labels ?? [] },
-    automation: "manual",
+    automation,
   };
   if (priority !== null && priority !== undefined) job.priority = priority;
   job.prompt = renderQueuePrompt(item, forge.repo);
@@ -86,6 +86,16 @@ export function fleetAvailable(execFn, force = false) {
   return promise;
 }
 export const forgetFleetProbe = () => { probe = null; };
+
+/** Automation ids from `fleet --json automation ls`, "manual" first; just ["manual"] when the listing is unavailable. */
+export async function listAutomations(execFn) {
+  try {
+    const r = await run(execFn, "fleet --json automation ls");
+    const list = r.code === 0 ? JSON.parse(r.stdout)?.automations : [];
+    const ids = (Array.isArray(list) ? list : []).map((a) => String(a?.id ?? "")).filter((id) => id && id !== "manual");
+    return ["manual", ...ids];
+  } catch { return ["manual"]; }
+}
 
 /** The queued job with this key from `fleet --json job ls`, or null (also when the listing is unavailable). */
 async function findQueued(execFn, key) {
@@ -130,7 +140,7 @@ export function queueToast(res, number) {
  * Loads the item's description when only a list entry is at hand, then enqueues it.
  * `detail` is what the detail view already has; `choice` a priority id or number.
  */
-export async function enqueueItem(execFn, forge, item, { cwd, on, detail = null, choice = "auto" } = {}) {
+export async function enqueueItem(execFn, forge, item, { cwd, on, detail = null, choice = "auto", automation = "manual" } = {}) {
   let full = detail;
   if (!full) {
     try {
@@ -139,5 +149,7 @@ export async function enqueueItem(execFn, forge, item, { cwd, on, detail = null,
     } catch (e) { return { ok: false, message: String(e?.message ?? e) }; }
   }
   const merged = { ...item, ...full, kind: item.kind ?? full.kind };
-  return enqueue(execFn, buildJob(forge, merged, { priority: priorityValue(choice, merged.labels) }));
+  // A chosen automation brings its own priority; only an explicit pick overrides it.
+  const priority = automation !== "manual" && choice === "auto" ? null : priorityValue(choice, merged.labels);
+  return enqueue(execFn, buildJob(forge, merged, { priority, automation }));
 }

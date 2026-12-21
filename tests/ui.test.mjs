@@ -1848,6 +1848,7 @@ await test("Add to queue: a button, a menu entry and a shortcut hand an issue to
     if (cmd === "gh" && args[0] === "issue" && args[1] === "view") return { code: 0, stdout: JSON.stringify(issueJson), stderr: "" };
     if (cmd === "gh") return { code: 0, stdout: "[]", stderr: "" };
     if (cmd === "sh" && /command -v fleet/.test(args[1])) return { code: fleetInstalled ? 0 : 1, stdout: "", stderr: "" };
+    if (cmd === "sh" && /fleet --json automation ls/.test(args[1])) return { code: 0, stdout: JSON.stringify({ automations: [{ id: "nightly" }] }), stderr: "" };
     if (cmd === "sh" && /fleet --json job ls/.test(args[1])) return { code: 0, stdout: JSON.stringify({ jobs }), stderr: "" };
     if (cmd === "sh" && /fleet --json job add/.test(args[1])) {
       const job = JSON.parse(args[3]);
@@ -1894,6 +1895,16 @@ await test("Add to queue: a button, a menu entry and a shortcut hand an issue to
     for (let i = 0; i < 20 && H.notes.length === 0; i++) await settle();
     assert.ok(H.notes.some((n) => n.title === "#5 is already queued" && n.level === "info"), JSON.stringify(H.notes));
     assert.equal(jobs.length, 1, "nothing was added twice");
+
+    // An automation chip is offered; the chosen one goes into the job without a priority of our own.
+    jobs = []; H.notes = [];
+    suffix(fv.render(cx), "-auto-nightly").handlers.click({}, cx);
+    suffix(fv.render(cx), "-add-queue").handlers.click({}, cx);
+    for (let i = 0; i < 20 && jobs.length === 0; i++) await settle();
+    assert.equal(jobs[0]?.job.automation, "nightly");
+    assert.equal(jobs[0]?.key, "org/queue-repo#5#nightly");
+    assert.ok(!("priority" in jobs[0].job), "the automation's priority applies");
+    suffix(fv.render(cx), "-auto-manual").handlers.click({}, cx);
 
     // The shortcut does the same as the button.
     jobs = []; H.notes = [];

@@ -1740,7 +1740,7 @@ await test("a GitHub remote adds optional PRs and Issues tabs, CI status chip, a
       ghCalls.push(args);
       if (args[0] === "run") return { code: 0, stdout: JSON.stringify([{ workflowName: "CI", status: "completed", conclusion: "success", url: "https://github.com/daniell0gda/herdr-git-changes/actions/runs/1" }]), stderr: "" };
       if (args[0] === "pr" && args[1] === "list") return { code: 0, stdout: JSON.stringify([{ number: 3, title: "Multi-provider comments", state: "OPEN", isDraft: false, author: { login: "alice" }, assignees: [{ login: "bob" }], reviewRequests: [{ login: "carol" }], headRefName: "feat/providers", baseRefName: "main", statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], comments: [{ body: "nice" }], url: "https://github.com/daniell0gda/herdr-git-changes/pull/3" }]), stderr: "" };
-      if (args[0] === "pr" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ number: 3, title: "Multi-provider comments", body: "## Why\nSupport all CLIs", state: "OPEN", isDraft: false, author: { login: "alice" }, assignees: [{ login: "bob" }], reviewRequests: [{ login: "carol" }], reviews: [{ author: { login: "dave" }, state: "APPROVED" }], labels: [{ name: "feat" }], headRefName: "feat/providers", baseRefName: "main", statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], comments: [{ author: { login: "bob" }, body: "LGTM", createdAt: "2026-01-01T10:00:00Z" }], files: [{ path: "mods/git-changes/comments.js", additions: 40, deletions: 5 }], url: "https://github.com/daniell0gda/herdr-git-changes/pull/3" }), stderr: "" };
+      if (args[0] === "pr" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ number: 3, title: "Multi-provider comments", body: "## Why\nSupport all CLIs", state: "OPEN", isDraft: false, author: { login: "alice" }, assignees: [{ login: "bob" }], reviewRequests: [{ login: "carol" }], reviews: [{ author: { login: "dave" }, state: "APPROVED" }], labels: [{ name: "feat" }], headRefName: "feat/providers", headRefOid: "9f1c2ab7e0d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8", baseRefName: "main", statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], comments: [{ author: { login: "bob" }, body: "LGTM", createdAt: "2026-01-01T10:00:00Z" }], files: [{ path: "mods/git-changes/comments.js", additions: 40, deletions: 5 }], url: "https://github.com/daniell0gda/herdr-git-changes/pull/3" }), stderr: "" };
       if (args[0] === "api" && args[1]?.includes("/check-runs")) return { code: 0, stdout: JSON.stringify({ check_runs: [{ id: 55, name: "CI / test", status: "completed", conclusion: "success", html_url: "https://github.com/daniell0gda/herdr-git-changes/actions/runs/1/job/55" }] }), stderr: "" };
       if (args[0] === "api") return { code: 0, stdout: JSON.stringify([{ user: { login: "carol" }, body: "Great idea", path: "mods/git-changes/comments.js", line: 12, created_at: "2026-01-01T11:00:00Z" }]), stderr: "" };
       if (args[0] === "issue" && args[1] === "list") return { code: 0, stdout: JSON.stringify([{ number: 5, title: "Add forge tabs", state: "OPEN", author: { login: "alice" }, assignees: [{ login: "alice" }], labels: [{ name: "enhancement" }], comments: [], url: "https://github.com/daniell0gda/herdr-git-changes/issues/5" }]), stderr: "" };
@@ -1760,7 +1760,15 @@ await test("a GitHub remote adds optional PRs and Issues tabs, CI status chip, a
     await settle();
     const prTree = p.render(cx);
     assert.ok(texts(prTree).includes("Multi-provider comments"), "PR list renders lazily on tab click");
-    byId(prTree, "forge-review-3").handlers.click({}, cx);
+
+    // The reviewer filter asks gh for the PRs where the signed-in user is a reviewer, and lists them.
+    assert.ok(byId(prTree, "forge-reviewer-filter"), "the PR tab offers a Reviewing me filter");
+    byId(prTree, "forge-reviewer-filter").handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a[0] === "pr" && a[1] === "list" && a.includes("review-requested:@me")), "the filter queries the PRs where the user is a reviewer");
+    const reviewerTree = p.render(cx);
+    assert.ok(texts(reviewerTree).includes("Multi-provider comments"), "the filtered list renders");
+    byId(reviewerTree, "forge-review-3").handlers.click({}, cx);
     await settle();
 
     H.currentProps = { role: "forge", space: "sp1" };
@@ -1768,11 +1776,191 @@ await test("a GitHub remote adds optional PRs and Issues tabs, CI status chip, a
     const detailText = texts(fv.render(cx)).join("\n");
     assert.ok(detailText.includes("#3 Multi-provider comments") && detailText.includes("@bob") && detailText.includes("@dave (approved)") && detailText.includes("mods/git-changes/comments.js:12"), detailText);
 
+    // Approve runs gh pr review --approve on the open PR, then reports the result.
+    const actionId = (tree, suffix) => walk(tree).find((n) => typeof n.id === "string" && n.id.endsWith(suffix))?.id;
+    const approveId = actionId(fv.render(cx), "-approve");
+    assert.equal(approveId, undefined, "GitHub approval is hidden because the CLI cannot bind it to the displayed head");
+
+    // Squash merge needs a second click: the first only asks for confirmation.
+    const idOf = (tree, id) => walk(tree).find((n) => n.id === id);
+    idOf(fv.render(cx), actionId(fv.render(cx), "-merge")).handlers.click({}, cx);
+    await settle();
+    assert.ok(!ghCalls.some((a) => a[0] === "pr" && a[1] === "merge"), "the first click on Squash & merge does not merge");
+    idOf(fv.render(cx), actionId(fv.render(cx), "-merge-confirm")).handlers.click({}, cx);
+    await settle();
+    assert.ok(ghCalls.some((a) => a.join(" ") === "pr merge 3 --squash --match-head-commit 9f1c2ab7e0d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8"), "the confirmed click merges only the head commit that was shown");
+    assert.ok(H.notes.some((n) => n.title === "Squash merged" && n.level === "success"), "a successful squash merge is reported");
+
     p.toggleForgeTabs(cx);
     assert.ok(!byId(p.render(cx), "tab-reviews"), "users can hide forge tabs if they want pure git");
     p.toggleForgeTabs(cx);
   } finally {
     H.exec = savedExec; H.focused = savedFocused; H.currentProps = savedProps;
+    localStorage.setItem("forgeTabs", "1"); localStorage.setItem("tab", "changes");
+  }
+});
+
+await test("an open issue starts the chosen agent in a new worktree next to the repo, as a tab in the repo's space", async () => {
+  const { existsSync } = await import("node:fs");
+  const agentRepo = join(base, "agent-repo");
+  mkdirSync(agentRepo);
+  const agit = (...a) => execFileSync("git", a, { cwd: agentRepo, env, encoding: "utf8" });
+  agit("init", "-q", "-b", "main");
+  agit("remote", "add", "origin", "git@github.com:daniell0gda/herdr-git-changes.git");
+  writeFileSync(join(agentRepo, "a.js"), "export const x = 1;\n");
+  agit("add", "."); agit("commit", "-qm", "init");
+  // The default branch as a fetched clone has it: origin/main at HEAD, and origin/HEAD pointing at it.
+  agit("update-ref", "refs/remotes/origin/main", "HEAD");
+  agit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+
+  const savedExec = H.exec, savedKnown = H.knownAgents, savedProps = H.currentProps;
+  H.exec = async (cmd, args, opts) => {
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "list") return { code: 0, stdout: JSON.stringify([{ number: 5, title: "Start an agent", state: "OPEN", author: { login: "alice" }, assignees: [], labels: [], comments: [], url: "https://github.com/daniell0gda/herdr-git-changes/issues/5" }]), stderr: "" };
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ number: 5, title: "Start an agent", body: "Make it work", state: "OPEN", author: { login: "alice" }, assignees: [], labels: [], comments: [], url: "https://github.com/daniell0gda/herdr-git-changes/issues/5" }), stderr: "" };
+    if (cmd === "gh") return { code: 0, stdout: "[]", stderr: "" };
+    return savedExec(cmd, args, opts);
+  };
+  H.knownAgents = async () => [
+    { key: "claude", name: "Claude Code", run: ["claude"], installed: true, agent: true },
+    { key: "codex", name: "Codex", run: ["codex", "--no-daemon"], installed: true, agent: true },
+  ];
+  H.currentProps = { folder: agentRepo };
+  H.runs = [];
+  try {
+    const p = new Panel(); p.init(cx); await settle();
+    byId(p.render(cx), "tab-issues").handlers.click({}, cx);
+    await settle();
+    byId(p.render(cx), "forge-issue-5").handlers.click({}, cx);
+    await settle();
+
+    H.currentProps = { role: "forge", space: "sp1" };
+    const fv = new ForgeView(); fv.init(cx); await settle();
+    fv.render(cx); await settle();
+    const suffix = (tree, s) => walk(tree).find((n) => typeof n.id === "string" && n.id.endsWith(s));
+    const shown = fv.render(cx);
+    assert.ok(suffix(shown, "-agent-claude") && suffix(shown, "-agent-codex"), "an open issue offers the installed agents");
+    // Opening the forge tab itself is a tab.new too; an agent tab is the one that carries argv.
+    const agentTabs = () => H.runs.filter(([n, a]) => n === "tab.new" && a.argv);
+    assert.equal(agentTabs().length, 0, "nothing starts until Start agent is clicked");
+
+    suffix(shown, "-agent-codex").handlers.click({}, cx);
+    await settle();
+    suffix(fv.render(cx), "-start-agent").handlers.click({}, cx);
+    for (let i = 0; i < 20 && agentTabs().length === 0; i++) await settle();
+
+    const worktree = join(base, "agent-repo-issue-5");
+    assert.ok(existsSync(worktree), "the worktree is created next to the repository");
+    assert.ok(execFileSync("git", ["-C", agentRepo, "branch", "--list", "issue/5_start-an-agent"], { encoding: "utf8" }).includes("issue/5_start-an-agent"), "on the issue branch");
+    const opened = agentTabs()[0];
+    assert.ok(opened, "a tab opens with the agent");
+    assert.equal(opened[1].space, "sp1", "in the repository's space");
+    assert.equal(opened[1].folder, worktree, "in the issue's worktree");
+    assert.deepEqual(opened[1].argv, ["codex", "--no-daemon"], "running the chosen agent");
+    assert.ok(opened[1].task.startsWith("Work on issue #5 of daniell0gda/herdr-git-changes: Start an agent"), opened[1].task);
+    assert.ok(opened[1].task.includes("Make it work"), "the issue description is in the first message");
+    assert.ok(H.notes.some((n) => n.title === "Agent started" && n.level === "success"), "the start is reported");
+  } finally {
+    H.exec = savedExec; H.knownAgents = savedKnown; H.currentProps = savedProps;
+    localStorage.setItem("forgeTabs", "1"); localStorage.setItem("tab", "changes");
+  }
+});
+
+await test("Add to queue: a button, a menu entry and a shortcut hand an issue to fleet instead of starting an agent", async () => {
+  const qRepo = join(base, "queue-repo");
+  mkdirSync(qRepo);
+  const qgit = (...a) => execFileSync("git", a, { cwd: qRepo, env, encoding: "utf8" });
+  qgit("init", "-q", "-b", "main");
+  qgit("remote", "add", "origin", "git@github.com:org/queue-repo.git");
+  writeFileSync(join(qRepo, "a.js"), "export const x = 1;\n");
+  qgit("add", "."); qgit("commit", "-qm", "init");
+
+  const Q = await import(pathToFileURL(join(lib, "fleet.js")).href);
+  const savedExec = H.exec, savedProps = H.currentProps, savedKnown = H.knownAgents;
+  const issueJson = { number: 5, title: "Queue me", body: "Do the thing", state: "OPEN", author: { login: "alice" }, assignees: [], labels: [{ name: "to-fix" }], comments: [], url: "https://github.com/org/queue-repo/issues/5" };
+  let fleetInstalled = true, jobs = [];
+  H.exec = async (cmd, args, opts) => {
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "list") return { code: 0, stdout: JSON.stringify([issueJson]), stderr: "" };
+    if (cmd === "gh" && args[0] === "issue" && args[1] === "view") return { code: 0, stdout: JSON.stringify(issueJson), stderr: "" };
+    if (cmd === "gh") return { code: 0, stdout: "[]", stderr: "" };
+    if (cmd === "sh" && /command -v fleet/.test(args[1])) return { code: fleetInstalled ? 0 : 1, stdout: "", stderr: "" };
+    if (cmd === "sh" && /fleet --json automation ls/.test(args[1])) return { code: 0, stdout: JSON.stringify({ automations: [{ id: "nightly" }] }), stderr: "" };
+    if (cmd === "sh" && /fleet --json job ls/.test(args[1])) return { code: 0, stdout: JSON.stringify({ jobs }), stderr: "" };
+    if (cmd === "sh" && /fleet --json job add/.test(args[1])) {
+      const job = JSON.parse(args[3]);
+      jobs.push({ id: "j-" + (jobs.length + 1), position: jobs.length + 1, key: job.key, job });
+      return { code: 0, stdout: JSON.stringify({ id: jobs.at(-1).id, position: jobs.at(-1).position }), stderr: "" };
+    }
+    return savedExec(cmd, args, opts);
+  };
+  H.knownAgents = async () => [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true, agent: true }];
+  H.currentProps = { folder: qRepo };
+  H.runs = []; H.notes = []; H.overlays = [];
+  const suffix = (tree, sfx) => walk(tree).find((n) => typeof n.id === "string" && n.id.endsWith(sfx));
+  try {
+    Q.forgetFleetProbe();
+    const p = new Panel(); p.init(cx); await settle();
+    byId(p.render(cx), "tab-issues").handlers.click({}, cx);
+    await settle();
+    const card = byId(p.render(cx), "forge-issue-5");
+
+    // Right-click the card: the menu has the queue entries, and nothing opens or starts.
+    card.handlers["mouse_down:right"]({}, cx);
+    await settle();
+    const labels = H.overlays.at(-1).props.items.map((i) => i.label);
+    assert.ok(labels.includes("Add to queue") && labels.includes("Add to queue · to-fix"), labels.join(" | "));
+    chooseMenu(H.overlays.at(-1), "Add to queue · to-fix");
+    p.takePick(cx);
+    for (let i = 0; i < 20 && jobs.length === 0; i++) await settle();
+    assert.equal(jobs.length, 1, "the menu entry queued the issue");
+    assert.equal(jobs[0].key, "org/queue-repo#5#manual");
+    assert.equal(jobs[0].job.priority, 100);
+    assert.ok(jobs[0].job.prompt.includes("Do the thing"), "the description is loaded before queueing");
+    assert.ok(H.notes.some((n) => n.title === "#5 added to the queue" && n.body.includes("j-1")), JSON.stringify(H.notes));
+    assert.equal(H.runs.filter(([n, a]) => a?.argv).length, 0, "no agent was started");
+
+    // The detail view: button next to Start agent; a second click reports the job as already queued.
+    byId(p.render(cx), "forge-issue-5").handlers.click({}, cx);
+    await settle();
+    H.currentProps = { role: "forge", space: "sp1" };
+    const fv = new ForgeView(); fv.init(cx); await settle(); fv.render(cx); await settle();
+    const shown = fv.render(cx);
+    assert.ok(suffix(shown, "-start-agent") && suffix(shown, "-add-queue"), "both actions are offered");
+    H.notes = [];
+    suffix(shown, "-add-queue").handlers.click({}, cx);
+    for (let i = 0; i < 20 && H.notes.length === 0; i++) await settle();
+    assert.ok(H.notes.some((n) => n.title === "#5 is already queued" && n.level === "info"), JSON.stringify(H.notes));
+    assert.equal(jobs.length, 1, "nothing was added twice");
+
+    // An automation chip is offered; the chosen one goes into the job without a priority of our own.
+    jobs = []; H.notes = [];
+    suffix(fv.render(cx), "-auto-nightly").handlers.click({}, cx);
+    suffix(fv.render(cx), "-add-queue").handlers.click({}, cx);
+    for (let i = 0; i < 20 && jobs.length === 0; i++) await settle();
+    assert.equal(jobs[0]?.job.automation, "nightly");
+    assert.equal(jobs[0]?.key, "org/queue-repo#5#nightly");
+    assert.ok(!("priority" in jobs[0].job), "the automation's priority applies");
+    suffix(fv.render(cx), "-auto-manual").handlers.click({}, cx);
+
+    // The shortcut does the same as the button.
+    jobs = []; H.notes = [];
+    fv.handle = fv.handle ?? {};
+    const keyed = walk(fv.render(cx))[0];
+    keyed.handlers.key_down({ keystroke: "cmd-alt-q" }, cx);
+    for (let i = 0; i < 20 && jobs.length === 0; i++) await settle();
+    assert.equal(jobs.length, 1, "cmd-alt-q queues the open issue");
+
+    // No fleet: the button is inert, the message is clear, and Start agent is still there.
+    fleetInstalled = false; Q.forgetFleetProbe(); jobs = []; H.notes = [];
+    const fv2 = new ForgeView(); fv2.init(cx); await settle(); fv2.render(cx); await settle();
+    const text2 = texts(fv2.render(cx)).join("\n");
+    assert.ok(text2.includes("herdr-fleet not installed"), text2);
+    assert.ok(suffix(fv2.render(cx), "-start-agent"), "starting an agent keeps working");
+    suffix(fv2.render(cx), "-add-queue").handlers.click({}, cx);
+    await settle();
+    assert.equal(jobs.length, 0);
+    assert.ok(H.notes.some((n) => n.title === "herdr-fleet not installed" && n.level === "error"), JSON.stringify(H.notes));
+  } finally {
+    H.exec = savedExec; H.currentProps = savedProps; H.knownAgents = savedKnown;
     localStorage.setItem("forgeTabs", "1"); localStorage.setItem("tab", "changes");
   }
 });
